@@ -1,5 +1,26 @@
 # Changelog
 
+## dougjberman's fork: 76-D1 (on official build 76)
+
+Added (all off until set: as it comes, it plays as the official build does)
+- MIDI notes in key: GLOBAL SETUP > MIDI > RECEIVE > SCALE. SNAP moves each incoming note down to the nearest note
+  of the FM-1's scale and root; DEGREE has the controller's white keys play the scale's steps, as the FM-1's own do
+  (C3 the root), and its black keys nothing. A note-off always ends the note its key began, whatever the scale, the
+  root or the chosen track has become since; two keys on one note sound it once, and the last let go ends it.
+- An incoming MIDI clock: GLOBAL SETUP > MIDI > CLOCK > FOLLOW. BRICKLAYER's RATE and the ARPEGGIO play-along's become
+  divisions of the beat (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32); the tempo is said when it is found, and beside
+  BRICKLAYER's RATE. No Start is needed: the beat is where the first sequencer is started, and the others fall in with
+  it. No tick for half a second, and both go on at their free rates. START ON: a Start plays BRICKLAYER from its first
+  step on every track it is on, a Stop stops it. On a clock VARIATION varies the notes, not the pace. The loopers,
+  BALLSY, REACT and SHADOW stay free.
+- CC 123 and CC 120 (all notes off), heard with RECEIVE > CC OFF too: MIDI's notes stop; the FM-1's keys, latched
+  notes and loops do not. CC 64, the sustain pedal.
+- The mod wheel (CC 1) and the pitch bend as sources on the MOD page: FROM > WHEEL, BEND.
+- RECEIVE > MACROS: the four macros on CC 16-19 or 20-23.
+
+Changed
+- A MIDI note-off ends only a note of its own channel; a MIDI setting changed lets go of what is held.
+
 ## Build 76
 
 Added

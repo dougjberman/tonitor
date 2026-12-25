@@ -38,6 +38,7 @@ static struct {
     int8_t pdir[NLAYER];         /* PENDULUM: which way now */
     uint8_t hist[NLAYER][4];     /* the last steps played (a beat repeat plays them again) */
     uint32_t due[NLAYER];        /* the next step's time (fm1_ms), on a grid: each step's time added to the last's */
+    uint8_t ck[NLAYER];          /* (the fork: on an incoming clock, due in its units: clock.c) */
     uint8_t due_f[NLAYER];       /* .. and its 1/256 ms (a step's time is seldom whole ms) */
     int8_t rpt[NLAYER];          /* a beat repeat: steps of hist still to play again */
     int32_t pace[NLAYER], paim[NLAYER];   /* INSTABILITY's pace, Q16, and where it heads */
@@ -78,6 +79,11 @@ static uint32_t bl_step_q8(uint32_t l)
     return (65536000u / sps << 8) + (65536000u % sps << 8) / sps;   /* (32-bit divisions only: sps < 2^21) */
 }
 static uint32_t bl_step_ms(uint32_t l) { return bl_step_q8(l) >> 8; }
+static uint32_t bl_step_u(uint32_t l)               /* .. on a clock: RATE's division, in its units */
+{
+    uint32_t u = clk_div(bl.rate[l]);
+    return bl.spd[l] == LS_HALF ? u * 2u : bl.spd[l] == LS_DOUBLE ? u / 2u : u;
+}
 /* is step i of track l one of its notes (and which): n of len spread as evenly as can be */
 static int bl_note_at(uint32_t l, uint32_t i)
 {
@@ -188,16 +194,37 @@ static void bl_tick(void)
 {
     uint32_t now = fm1_ms, l, i;
     for (l = 0; l < NLAYER; l++) {
-        uint32_t sm, sq, f;
+        uint32_t sm, sq = 0, f, p = now, su = bl_step_u(l);
         int32_t u;
-        if (!bl.on[l] || !bl.run[l] || !bl.n[l])
+        if (!bl.on[l] || !bl.run[l] || !bl.n[l]) {
+            ck.use &= (uint8_t)~(1u << l);
             continue;
+        }
+        if (bl.ck[l] != ck.live) {                  /* (a clock come, or gone: on from here) */
+            bl.ck[l] = ck.live;
+            bl.due[l] = ck.live ? clk_first(su, 0) : now;
+            bl.due_f[l] = 0;
+        }
+        if (ck.live) {
+            ck.use |= (uint8_t)(1u << l);
+            p = clk_pos();
+        }
         if (bl.len[l] < bl.n[l])
             bl.len[l] = bl.n[l];
-        if ((int32_t)(now - bl.due[l]) < 0)
+        if ((int32_t)(p - bl.due[l]) < 0)
             continue;
         u = bl.unst[l] * 327;
         /* INSTABILITY's pace: towards a new aim now and then (from half to twice); a stop or a rush */
+        if (ck.live) {                              /* (on a clock: steady; steps missed in a stall passed over) */
+            for (f = (p - bl.due[l]) / su; f; f--) {
+                bl_advance(l);
+                bl.due[l] = clk_next(bl.due[l], su);
+            }
+            bl.pace[l] = bl.paim[l] = Q16;
+            bl.rush_until[l] = now;
+            sm = clk_ms(su);
+            goto step;
+        }
         if (u && bl_odds(Q15 / 4))
             bl.paim[l] = (int32_t)exp2_q16((int32_t)(((int64_t)(int32_t)(bl_rnd() >> 16) - 32768) * u >> 15) * 2);
         if (!u)
@@ -210,6 +237,7 @@ static void bl_tick(void)
             sq /= 2u;
         sq = bl.spd[l] == LS_HALF ? sq * 2u : bl.spd[l] == LS_DOUBLE ? sq / 2u : sq;
         sm = sq >> 8;
+    step:
         if (bl.rpt[l] > 0)                          /* a beat repeat under way: the last steps again, oldest first */
             bl.last[l] = bl.hist[l][(4 - bl.rpt[l]--) & 3];
         else {
@@ -223,6 +251,10 @@ static void bl_tick(void)
                 bl.rpt[l] = (int8_t)bl_in(2, bl.len[l] < 4u ? bl.len[l] : 4u);
         }
         bl_step(l, sm);
+        if (ck.live) {
+            bl.due[l] = clk_next(bl.due[l], su);
+            continue;
+        }
         /* the next step: a step's time after this one's due time, not after now -- a late pass of the main loop
          * (the screen being sent) does not push the steps after it later; only a step fallen a whole step behind
          * (a stall, the end of a stop) sets the grid on from now */
@@ -257,12 +289,17 @@ static void bl_set_run(uint32_t l, int run)            /* PLAY: started from its
     if (bl.run[l]) {
         bl.pos[l] = bl.last[l] = 0;
         bl.pdir[l] = 1;
-        bl.due[l] = fm1_ms;
+        bl.ck[l] = ck.live;
+        bl.due[l] = ck.live ? clk_first(bl_step_u(l), 0) : fm1_ms;
         bl.due_f[l] = 0;
         bl.rpt[l] = 0;
         bl.pace[l] = bl.paim[l] = Q16;
-    } else
+        if (ck.live)
+            ck.use |= (uint8_t)(1u << l);           /* (a track started with it, or after: on this one's grid) */
+    } else {
+        ck.use &= (uint8_t)~(1u << l);
         bl_release(l);
+    }
 }
 static void bl_toggle(uint32_t l)                   /* SHIFT + the envelope key: on (waiting for PLAY) or off */
 {
@@ -302,7 +339,7 @@ static void bl_knob(uint32_t l, uint32_t j, int32_t s)
     if (j == 0u)
         bl.len[l] = (uint8_t)clampi(bl.len[l] + s, bl.n[l] ? bl.n[l] : 1, BL_MAX);
     else if (j == 1u)
-        bl.rate[l] = (int8_t)clampi(bl.rate[l] + 2 * s, 0, 100);
+        bl.rate[l] = ck.live ? clk_rate_turn(bl.rate[l], s) : (int8_t)clampi(bl.rate[l] + 2 * s, 0, 100);
     else if (j == 2u)
         bl.harm[l] = (int8_t)clampi(bl.harm[l] + 2 * s, 0, 100);
     else
@@ -329,6 +366,11 @@ static void draw_bl_page(void)
     if (t == 0) {
         str_cpy(m, "LENGTH ", sizeof m);
         fmt_int(m + str_len(m), bl.len[l]);
+    } else if (t == 1 && ck.live) {                 /* (a clock followed: the division, and its tempo) */
+        str_cpy(m, CLK_DNAME[clk_div_ix(bl.rate[l])], sizeof m);
+        str_cpy(m + str_len(m), "  ", 3);
+        fmt_int(m + str_len(m), (int32_t)clk_bpm());
+        str_cpy(m + str_len(m), " BPM", 5);
     } else if (t == 1) {
         uint32_t sps = (uint32_t)(((uint64_t)32768u * exp2_q16(clampi(bl.rate[l], 0, 100) * 3277)) >> 16);
         str_cpy(m, "RATE ", sizeof m);

@@ -16,12 +16,12 @@
 
 enum { MS_SINE, MS_TRI, MS_SAWU, MS_SAWD, MS_SQR, MS_STEPS, MS_DRIFT, MS_N };
 enum { MM_FREE, MM_NOTE, MM_ONCE, MM_N };
-enum { MSRC_OFF, MSRC_L1, MSRC_L2, MSRC_VEL, MSRC_KEY, MSRC_RAND, MSRC_N };
+enum { MSRC_OFF, MSRC_L1, MSRC_L2, MSRC_VEL, MSRC_KEY, MSRC_RAND, MSRC_WHEEL, MSRC_BEND, MSRC_N };   /* (the last two: the fork's) */
 enum { MD_MAC1, MD_MAC2, MD_MAC3, MD_MAC4, MD_FLT, MD_GR, MD_CR, MD_DIST, MD_RV, MD_DL, MD_LVL, MD_PAN, MD_RATE1, MD_RATE2,
        MD_N };
 static const char *const MS_NAME[MS_N] = {"SINE", "TRI", "SAW UP", "SAW DN", "SQUARE", "STEPS", "DRIFT"};
 static const char *const MM_NAME[MM_N] = {"FREE", "NOTE", "ONCE"};
-static const char *const MSRC_NAME[MSRC_N] = {"OFF", "LFO 1", "LFO 2", "VELOCITY", "KEY", "RANDOM"};
+static const char *const MSRC_NAME[MSRC_N] = {"OFF", "LFO 1", "LFO 2", "VELOCITY", "KEY", "RANDOM", "WHEEL", "BEND"};
 static const char *const MD_NAME[MD_N] = {"", "", "", "", "FILTER", "GRAINS", "CRUSH", "DRIVE", "REVERB", "DELAY", "LEVEL",
                                           "PAN", "LFO 1 RATE", "LFO 2 RATE"};   /* (the macros: by the sound's names) */
 /* each destination's whole swing (amount 100), in its own units */
@@ -45,6 +45,8 @@ static struct {
     uint8_t held[2];                             /* ONCE: done */
     uint8_t vel, key;
     int16_t rnd;
+    int16_t bend;                                /* (MIDI's pitch bend, -8192 .. 8191, and mod wheel: setup.c) */
+    uint8_t wheel;
     int16_t off[MD_N];                           /* each destination's offset, its units */
 } mst[NLAYER];
 static uint32_t mod_rs = 0x9E3779B9u;
@@ -70,6 +72,11 @@ static void mod_note(uint32_t l, uint32_t note, uint32_t vel)
             mst[l].ph[k] = 0;
             mst[l].held[k] = 0;
         }
+}
+/* RANDOM's value, WHEEL's (0 .. 1), BEND's (-1 .. 1) */
+static int32_t mod_midi(uint32_t l, uint32_t src)
+{
+    return src == MSRC_WHEEL ? (int32_t)mst[l].wheel * 258 : src == MSRC_BEND ? (int32_t)mst[l].bend * 4 : mst[l].rnd;
 }
 static int mod_on(uint32_t l)                    /* (any slot in use) */
 {
@@ -146,7 +153,7 @@ static void mod_block(uint32_t l)
         else if (s->src == MSRC_KEY)
             v = clampi(((int32_t)mst[l].key - 60) * 683, -Q15, Q15);   /* (+- 4 octaves around C4: +-1) */
         else
-            v = mst[l].rnd;
+            v = mod_midi(l, s->src);
         o = v * s->amt * MD_SPAN[s->dst] / (Q15 * 100);   /* (32 bits: at most 32768 x 100 x 100) */
         mst[l].off[s->dst] = (int16_t)clampi(mst[l].off[s->dst] + o, -400, 400);
     }
@@ -236,7 +243,7 @@ static void mod_draw(uint32_t l, uint32_t e, uint32_t kind, uint32_t seed, uint3
 static void mod_random(uint32_t l, uint32_t seed)
 {
     static const uint8_t DW[MD_N] = {10, 10, 10, 10, 12, 6, 5, 6, 7, 7, 4, 8, 3, 3};   /* (the destinations' odds) */
-    static const uint8_t SW[MSRC_N] = {0, 35, 30, 10, 10, 15};
+    static const uint8_t SW[MSRC_N] = {0, 35, 30, 10, 10, 15, 0, 0};
     rnd_t r;
     mod_t m;
     uint32_t k, n, i;

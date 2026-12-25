@@ -9,8 +9,12 @@
  *   MIDI   IN CHAN    TRACK 1 .. 6, AUTO (the chosen track)     OFF, 1 .. 16
  *          OUT CHAN   TRACK 1 .. 6                              OFF, 1 .. 16
  *          RECEIVE    NOTES, CC                                 ON / OFF
+ *                     SCALE (midi_keys.c)                       OFF / SNAP / DEGREE
+ *                     MACROS (the CCs of the four, both ways)   16-19 / 20-23
  *          SEND       NOTES, CC                                 ON / OFF
  *          PORTS      USB IN, TRS IN (the 3.5 mm MIDI IN jack)  ON / OFF
+ *          CLOCK      FOLLOW (clock.c)                          ON / OFF
+ *                     START (its Start, Stop: BRICKLAYER's PLAY)  ON / OFF
  *   AUDIO  USB                                                   STEREO (the mix) / TRACKS (the six, each mono):
  *                                                                the FM-1 leaves the USB a moment and comes back
  *   SETTINGS  SCREEN READER                                      ON / OFF: the screen's words spoken (voice.c)
@@ -22,10 +26,12 @@
  * And what the settings do in the main loop: MIDI in routed by channel to the tracks (midi_take), its CCs set the
  * tracks' level, pan, macros, filter and sends; the same sent out when they change (midi_poll). */
 
+#include "midi_keys.c"
+
 #define SET_NUM (PRE_NUM + 2u)                   /* (the record's number: after the presets' two) */
 #define SET_FORMAT 1u
 #define SET_LEN (32u + sizeof(midi_cfg_t))
-enum { SK_ONOFF, SK_CHAN, SK_USBA, SK_RATE, SK_LITE };   /* (a value: ON / OFF; OFF, 1 .. 16; STEREO / TRACKS; 1 .. 5;
+enum { SK_ONOFF, SK_CHAN, SK_USBA, SK_RATE, SK_LITE, SK_SCALE, SK_MCC };   /* (a value: ON / OFF; OFF, 1 .. 16; STEREO / TRACKS; 1 .. 5;
                                                           * OFF / LO / HI) */
 typedef struct { const char *name; uint8_t off, kind; } set_row_t;
 #define SR(n, f, k) {n, (uint8_t)__builtin_offsetof(midi_cfg_t, f), k}
@@ -36,23 +42,26 @@ static const set_row_t SET_IN[] = {SR("TRACK 1", in_ch[0], SK_CHAN), SR("TRACK 2
 static const set_row_t SET_OUT[] = {SR("TRACK 1", out_ch[0], SK_CHAN), SR("TRACK 2", out_ch[1], SK_CHAN),
                                     SR("TRACK 3", out_ch[2], SK_CHAN), SR("TRACK 4", out_ch[3], SK_CHAN),
                                     SR("TRACK 5", out_ch[4], SK_CHAN), SR("TRACK 6", out_ch[5], SK_CHAN)};
-static const set_row_t SET_RCV[] = {SR("NOTES", rcv_note, SK_ONOFF), SR("CC", rcv_cc, SK_ONOFF)};
+static const set_row_t SET_RCV[] = {SR("NOTES", rcv_note, SK_ONOFF), SR("CC", rcv_cc, SK_ONOFF),
+                                    SR("SCALE", scale, SK_SCALE), SR("MACROS", mac_cc, SK_MCC)};
 static const set_row_t SET_SND[] = {SR("NOTES", send_note, SK_ONOFF), SR("CC", send_cc, SK_ONOFF)};
 static const set_row_t SET_PORT[] = {SR("USB IN", usb_in, SK_ONOFF), SR("TRS IN", trs_in, SK_ONOFF)};
+static const set_row_t SET_CLK[] = {SR("FOLLOW", clock, SK_ONOFF), SR("START", start, SK_ONOFF)};
 static const set_row_t SET_AUD[] = {SR("USB", usb_aud, SK_USBA)};
 static const set_row_t SET_GEN[] = {SR("SCREEN READER", reader, SK_ONOFF), SR("SPEECH RATE", rate, SK_RATE),
                                     SR("KEY LIGHTS", lights, SK_LITE)};
 typedef struct { const char *name; const set_row_t *rows; uint8_t n; } set_part_t;
-#define SET_NPART 7u             /* (all of them: MIDI's five, then AUDIO's one, SETTINGS' one) */
+#define SET_NPART 8u             /* (all of them: MIDI's six, then AUDIO's one, SETTINGS' one) */
 static const set_part_t SET_PART[SET_NPART] = {
     {"IN CHAN", SET_IN, NELEM(SET_IN)}, {"OUT CHAN", SET_OUT, NELEM(SET_OUT)}, {"RECEIVE", SET_RCV, NELEM(SET_RCV)},
-    {"SEND", SET_SND, NELEM(SET_SND)}, {"PORTS", SET_PORT, NELEM(SET_PORT)}, {"AUDIO", SET_AUD, NELEM(SET_AUD)},
+    {"SEND", SET_SND, NELEM(SET_SND)}, {"PORTS", SET_PORT, NELEM(SET_PORT)}, {"CLOCK", SET_CLK, NELEM(SET_CLK)},
+    {"AUDIO", SET_AUD, NELEM(SET_AUD)},
     {"SETTINGS", SET_GEN, NELEM(SET_GEN)}};
 /* the sections: a name, their parts (first, how many) -- one part: opened on its rows */
-static const struct { const char *name; uint8_t p0, np; } SET_SECTION[3] = {{"MIDI", 0, 5}, {"AUDIO", 5, 1},
-                                                                            {"SETTINGS", 6, 1}};
+static const struct { const char *name; uint8_t p0, np; } SET_SECTION[3] = {{"MIDI", 0, 6}, {"AUDIO", 6, 1},
+                                                                            {"SETTINGS", 7, 1}};
 #define C_SET RGB(150, 200, 255)
-static int32_t set_hi(const set_row_t *r) { return r->kind == SK_CHAN ? 16 : r->kind == SK_RATE ? 4 : r->kind == SK_LITE ? 2 : 1; }
+static int32_t set_hi(const set_row_t *r) { return r->kind == SK_CHAN ? 16 : r->kind == SK_RATE ? 4 : r->kind == SK_LITE || r->kind == SK_SCALE ? 2 : 1; }
 
 static struct {
     uint8_t lvl;                 /* 0 the sections, 1 a section's parts, 2 a part's rows */
@@ -95,7 +104,8 @@ static void setup_load(void)                     /* (the start, a restore: the s
         return;
     ses_flash_read(SES_LO + ses.sect[at] * SES_SECT, &h, sizeof h);
     if (h.format != SET_FORMAT || (h.len != SET_LEN && h.len != 32u + MIDI_CFG_OLD && h.len != 32u + MIDI_CFG_AUD &&
-                                 h.len != 32u + MIDI_CFG_RDR && h.len != 32u + MIDI_CFG_RTE))
+                                 h.len != 32u + MIDI_CFG_RDR && h.len != 32u + MIDI_CFG_RTE &&
+                                 h.len != 32u + MIDI_CFG_LIT))
         return;
     c = D;                                       /* (a record from before USB AUDIO or SETTINGS: those at their default) */
     ses_flash_read(SES_LO + ses.sect[at] * SES_SECT + 32u, &c, h.len - 32u);
@@ -107,6 +117,7 @@ static void setup_load(void)                     /* (the start, a restore: the s
             if (*v > set_hi(&SET_PART[i].rows[r]))
                 *v = *((const uint8_t *)&D + SET_PART[i].rows[r].off);
         }
+    mi_all_off();                                /* (a restore: what the MIDI in held, let go by the old settings) */
     mcfg = c;
 }
 
@@ -122,6 +133,10 @@ static void set_text(const set_row_t *r, int32_t v, char *b)
         fmt_int(b, v + 1);
     else if (r->kind == SK_LITE)
         str_cpy(b, !v ? "OFF" : v == 1 ? "LO" : "HI", 4);
+    else if (r->kind == SK_SCALE && v)
+        str_cpy(b, v == 1 ? "SNAP" : "DEGREE", 8);
+    else if (r->kind == SK_MCC)
+        str_cpy(b, v ? "20-23" : "16-19", 8);
     else if (!v)
         str_cpy(b, "OFF", 4);
     else
@@ -176,6 +191,8 @@ static void setup_press(int sh)
         if (*p != (uint8_t)set.val) {
             if (p == &mcfg.send_note && !set.val)
                 ev_post(EV_MIDI_OFF, 0, 0, 0);   /* (the notes sent on: off, before nothing is sent) */
+            if (SET_PART[set.part].rows == SET_IN || SET_PART[set.part].rows == SET_RCV || SET_PART[set.part].rows == SET_PORT)
+                mi_all_off();                    /* (the notes held as it was: let go) */
             *p = (uint8_t)set.val;
             set.dirty = 1;
         }
@@ -269,7 +286,8 @@ static void set_line(uint32_t r, const char *name, const char *val, int chosen, 
                                                                                         : 160, 1, 240, 35, C_WHITE);
     if (name) {                                  /* (a name too long beside its value, SCREEN READER: smaller,
                                                   * its letters closer) */
-        int32_t room = val ? 220 - text_w(&FONT_S, "OFF") - 8 : 224, n = 0, sq = 0, x = 8, i;
+        int32_t vw = !val ? 0 : text_w(&FONT_S, val) > text_w(&FONT_S, "OFF") ? text_w(&FONT_S, val) : text_w(&FONT_S, "OFF");
+        int32_t room = val ? 220 - vw - 8 : 224, n = 0, sq = 0, x = 8, i;
         const font_t *f = text_w(&FONT_S, name) > room ? &FONT_XS : &FONT_S;
         uint16_t fg = chosen && !focus ? C_BLACK : C_WHITE;
         for (i = 0; name[i] && name[i + 1]; i++)  /* (the gaps between letters: a word's space kept) */
@@ -343,6 +361,7 @@ static void setup_draw(void)
  * the reverb and delay sends */
 #define MCC_N 9u
 static const uint8_t MIDI_CC[MCC_N] = {7, 10, 16, 17, 18, 19, 74, 91, 92};
+static uint32_t mcc_num(uint32_t i) { return MIDI_CC[i] + (mcfg.mac_cc && i >= 2u && i < 6u ? 4u : 0u); }   /* (MACROS) */
 static uint8_t mcc_last[NLAYER][MCC_N];          /* (each one's value as last sent or received: no echo) */
 static uint32_t mcc_val(uint32_t t, uint32_t i)  /* track t's parameter i as a CC value, 0 .. 127 */
 {
@@ -363,7 +382,7 @@ static void mcc_set(uint32_t t, uint32_t cc, uint32_t v)
 {
     uint32_t i;
     int32_t c = (int32_t)v - 64;
-    for (i = 0; i < MCC_N && MIDI_CC[i] != cc; i++)
+    for (i = 0; i < MCC_N && mcc_num(i) != cc; i++)
         ;
     if (i == MCC_N)
         return;
@@ -388,6 +407,7 @@ static void mcc_set(uint32_t t, uint32_t cc, uint32_t v)
 /* the MIDI in: by port, then by channel to the tracks (each its IN channel; AUTO's to the chosen one) */
 static void midi_take(void)
 {
+    clk_show();
     while (mi_r != mi_w) {
         uint32_t pkt = midi_in_q[mi_r % MQ], cin = pkt & 15u, trs = (pkt >> 4) & 15u;
         uint32_t ch = ((pkt >> 8) & 15u) + 1u, d1 = (pkt >> 16) & 0x7Fu, d2 = (pkt >> 24) & 0x7Fu, m = 0, t;
@@ -401,26 +421,26 @@ static void midi_take(void)
             if (mcfg.in_ch[t] == ch)
                 m |= 1u << t;
         if (cin == 9u && d2) {
-            if (!mcfg.rcv_note || !m)
-                continue;
+            if (mcfg.rcv_note && m)
+                mi_on(ch, m, d1, d2);            /* (midi_keys.c, as the next three) */
+        } else if (cin == 8u || cin == 9u)
+            mi_off(ch, d1);
+        else if (cin == 0xBu && (d1 == 120u || d1 == 123u))
+            mi_quiet(ch, m);                     /* (all notes off: a safety net, so with RECEIVE > CC OFF too) */
+        else if (cin == 0xBu && mcfg.rcv_cc) {
+            if (d1 == 64u)
+                mi_pedal(ch, d2 >= 64u);
             for (t = 0; t < NLAYER; t++)
-                if (ui.midi_mask[d1] >> t & 1u)
-                    note_release(t, d1);
-            ui.midi_mask[d1] = (uint8_t)m;
-            press_vel = (uint8_t)(d2 < 127u ? d2 : 0u);
-            for (t = 0; t < NLAYER; t++)
-                if (m >> t & 1u)
-                    note_press(t, d1);
-            press_vel = 0;
-        } else if (cin == 8u || cin == 9u) {
-            for (t = 0; t < NLAYER; t++)
-                if (ui.midi_mask[d1] >> t & 1u)
-                    note_release(t, d1);
-            ui.midi_mask[d1] = 0;
-        } else if (cin == 0xBu && mcfg.rcv_cc)
-            for (t = 0; t < NLAYER; t++)
-                if (m >> t & 1u)
+                if (!(m >> t & 1u))
+                    continue;
+                else if (d1 == 1u)
+                    mst[t].wheel = (uint8_t)d2;  /* (the MOD page's WHEEL) */
+                else
                     mcc_set(t, d1, d2);
+        } else if (cin == 0xEu && mcfg.rcv_cc)
+            for (t = 0; t < NLAYER; t++)
+                if (m >> t & 1u)
+                    mst[t].bend = (int16_t)((int32_t)(d2 << 7 | d1) - 8192);   /* (.. its BEND) */
     }
 }
 /* each pass: what changed on the tracks (from the knobs, a session, MIDI) sent as CCs on their OUT channels, a few
@@ -438,7 +458,7 @@ static void midi_poll(void)
             if (!ch || n >= 8u)
                 continue;
             mcc_last[t][i] = (uint8_t)v;
-            midi_main_send(0x0Bu | (0xB0u | (ch - 1u)) << 8 | (uint32_t)MIDI_CC[i] << 16 | v << 24);
+            midi_main_send(0x0Bu | (0xB0u | (ch - 1u)) << 8 | mcc_num(i) << 16 | v << 24);
             n++;
         }
 }

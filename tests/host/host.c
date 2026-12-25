@@ -129,6 +129,9 @@ static void midi_out_event(uint32_t pkt)
 #define MQ 64u
 static uint32_t midi_in_q[MQ];
 static volatile uint32_t mi_w, mi_r;
+#define FM1_TICKS_PER_US 24u
+#define CLK_NOW() (fm1_ms * 24000u)                    /* (the fork: the clock timed by the tests' own time) */
+#include "clock.c"
 #include "layers.c"
 
 /* the panel */
@@ -8066,6 +8069,7 @@ static int cmd_perf(const char *dir)
     return fail ? 1 : 0;
 }
 
+#include "fork.c"                                      /* (dougjberman's fork: its own tests) */
 int main(int argc, char **argv)
 {
     if (argc >= 3 && !strcmp(argv[1], "perf"))
@@ -8128,6 +8132,8 @@ int main(int argc, char **argv)
         return cmd_hivediv();
     if (argc >= 3 && !strcmp(argv[1], "mod"))
         return cmd_mod(argv[2]);
+    if (argc >= 3 && !strcmp(argv[1], "fork"))
+        return cmd_fork(argv[2]);
     if (argc >= 2 && !strcmp(argv[1], "setup"))
         return cmd_setup();
     if (argc >= 2 && !strcmp(argv[1], "reader"))

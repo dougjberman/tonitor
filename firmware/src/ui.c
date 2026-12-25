@@ -841,6 +841,8 @@ static void setup_press(int sh);
 static void setup_preset(int32_t s);
 static void setup_draw(void);
 static void midi_take(void);
+static void mi_forget(void);
+static void clk_poll(void);                      /* (midi_keys.c) */
 static void mod_knob(uint32_t l, uint32_t ix, uint32_t j, int32_t s);   /* (the MOD page: below) */
 static void draw_mod_page(void);
 static int32_t batt_raw;                         /* the battery's divider, smoothed (main.c), 0 .. 1023; 0 none yet */
@@ -849,6 +851,7 @@ static int32_t batt_raw;                         /* the battery's divider, smoot
  * (main.c: lcd_idle), so that a page's ~75 ms on the wire does not hold a note back */
 static void seq_tick(void)
 {
+    clk_poll();                                  /* (an incoming clock: there, lost, its Start and Stop) */
     bb_tick();                                   /* (the balls: their time, their notes) */
     bl_tick();                                   /* (BRICKLAYER's steps) */
     rx_tick();                                   /* (REACT, SHADOW, ARPEGGIO: listening, and the tracks' notes) */
@@ -1992,7 +1995,7 @@ static void draw_mod_page(void)
         if (q->src && q->amt) {                  /* (what it does now: the source times the amount) */
             int32_t sv = q->src == MSRC_L1 || q->src == MSRC_L2 ? mst[l].val[q->src - MSRC_L1]
                          : q->src == MSRC_VEL ? ((int32_t)mst[l].vel - 127) * 258
-                         : q->src == MSRC_KEY ? clampi(((int32_t)mst[l].key - 60) * 683, -Q15, Q15) : mst[l].rnd;
+                         : q->src == MSRC_KEY ? clampi(((int32_t)mst[l].key - 60) * 683, -Q15, Q15) : mod_midi(l, q->src);
             now = sv * q->amt / Q15;
         }
         draw_mod_row(3, "NOW", "", 2, now, 0);
@@ -2037,7 +2040,10 @@ static void draw_rx_page(void)
     }
     cv_blit(0, 52);
     cv_begin(240, 56, C_BLACK);                   /* its value */
-    fmt_int(v, kv[rx_focus]);
+    if (ck.live && rx.mode == RXM_ARP && !rx_focus)   /* (RATE, a clock followed: a division) */
+        str_cpy(v, CLK_DNAME[clk_div_ix(kv[0])], sizeof v);
+    else
+        fmt_int(v, kv[rx_focus]);
     cv_text_c(5, &FONT_L, v, col);
     cv_blit(0, 100);
     for (j = 0; j < 2u && nk == 6u; j++) {       /* ARPEGGIO's six: two rows of three, each its knob, a bar under */

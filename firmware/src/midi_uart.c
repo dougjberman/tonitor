@@ -5,7 +5,7 @@
  * channel 1 -> UART1 RX, 31250 baud, RX DMA into a 128-byte ring, polled from the TIMER5 ISR at 2 kHz (no UART IRQ),
  * nested in the audio too, so a clock's timing does not wait on the render. Channel messages go into the MIDI ring
  * next to USB's, as USB-MIDI packets on cable 1 (USB's are cable 0), so midi_take (setup.c) routes them by channel as
- * USB's, and PORTS > TRS IN can leave them out. Realtime (TONITOR: no clock), system common and SysEx are ignored
+ * USB's, and PORTS > TRS IN can leave them out. Realtime goes to clock.c; system common and SysEx are ignored
  * (no SysEx -> UBOOT from the jack).
  *
  * The ring is read by content, not by the DMA count (MELODEE's finding): every slot the parser has not been given
@@ -43,8 +43,10 @@ static void um_put(uint32_t pkt)                   /* (a channel message: the MI
 static uint32_t um_len(uint32_t s) { return (s & 0xE0u) == 0xC0u ? 1u : 2u; }   /* (Cx, Dx: 1 data byte) */
 static void um_byte(uint32_t b)
 {
-    if (b >= 0xF8u)                                /* realtime: ignored, running status kept */
+    if (b >= 0xF8u) {                              /* realtime: the clock's (clock.c), running status kept */
+        clk_rt(b, CLK_TRS);
         return;
+    }
     if (b & 0x80u) {
         um.sysex = b == 0xF0u;
         um.st = b < 0xF0u ? (uint8_t)b : 0;        /* (system common, SysEx: running status cancelled) */

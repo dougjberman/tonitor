@@ -103,6 +103,7 @@ typedef struct {
     int8_t oct;
     uint16_t ver;                /* (the chord it plays: rx.a_ver when it took it) */
     uint8_t fresh;               /* (started from silence: its first step takes the chord as it has come by then) */
+    uint8_t ck;                  /* (the fork: on an incoming clock, next_at in its units: clock.c) */
     uint32_t next_at;
     uint16_t next_f;             /* .. and its 1/65536 ms: the tracks' steps on one grid, none drifting from another */
 } rx_av_t;
@@ -935,6 +936,8 @@ static const char *const AR_KNAME[6] = {"RATE", "RELATION", "MOTION", "MUTATE", 
 enum { AD_UP, AD_DOWN, AD_UPDN, AD_DNUP, AD_PLAYED, AD_IN, AD_OUT, AD_RAND, AD_N };
 static uint32_t ar_base(void)                       /* RATE's step, ms: 2000 .. 62 */
 {
+    if (ck.live)
+        return clk_ms(clk_div(AR_RATE));
     return (uint32_t)(((uint64_t)2000u * exp2_q16(-(int32_t)AR_RATE * 3277)) >> 16);
 }
 static uint32_t ar_step_q16(uint32_t l)              /* a track's step, 1/65536 ms (<= 8000 ms: 32 bits) */
@@ -945,6 +948,17 @@ static uint32_t ar_step_q16(uint32_t l)              /* a track's step, 1/65536 
     if (rx.a[l].chr == RC_TEX)
         s *= 4u;                                    /* (a texture: slowly) */
     return s < 40u << 16 ? 40u << 16 : s;
+}
+static uint32_t ar_step_u(uint32_t l)               /* .. on a clock: RATE's division, in its units */
+{
+    const rx_av_t *v = &rx.av[l];
+    uint32_t s = clk_div(AR_RATE);
+    s = v->mn ? s * v->md / v->mn : s;
+    if (rx.a[l].chr == RC_TEX)
+        s *= 4u;
+    while (clk_ms(s) < 40u)
+        s *= 2u;
+    return s;
 }
 /* its notes: the chord (sorted, or as played), its lowest moved to the track's register, up RANGE's octaves */
 static void ar_notes(uint32_t l)
@@ -1068,8 +1082,11 @@ static void ar_restart(void)                        /* from silence (or the trac
             ar_build(l);
             rx.av[l].ver = rx.a_ver;
             rx.av[l].fresh = 1;
-            rx.av[l].next_at = fm1_ms + 40u;        /* (the chord's other notes, a moment to come) */
+            rx.av[l].ck = ck.live;
+            rx.av[l].next_at = ck.live ? clk_first(ar_step_u(l), 2u * CLK_U) : fm1_ms + 40u;        /* (the chord's other notes, a moment to come) */
             rx.av[l].next_f = 0;
+            if (ck.live)
+                ck.use |= 0x80u;                    /* (the next track on this one's grid) */
         }
 }
 /* the tracks' paces, ways and registers, as RELATION, MOTION and RANGE have them: each unlike the others */
@@ -1145,7 +1162,12 @@ static void ar_hear(uint32_t note, int on)          /* the guide's chord, as it 
 static void ar_step(uint32_t l)                     /* a step: its note (or a rest, a skip, a note struck twice) */
 {
     rx_av_t *v = &rx.av[l];
-    uint32_t sq = ar_step_q16(l), sm = sq >> 16, f, s, pct = rx.a[l].chr == RC_PLUCK ? 55u : rx.a[l].chr == RC_TEX ? 100u : 85u, vel;
+    uint32_t sq = ar_step_q16(l), su = ck.live ? ar_step_u(l) : 0u, sm = ck.live ? clk_ms(su) : sq >> 16, f, s, pct = rx.a[l].chr == RC_PLUCK ? 55u : rx.a[l].chr == RC_TEX ? 100u : 85u, vel;
+    if (ck.live) {
+        f = clk_pos();
+        v->next_at = clk_next(f - v->next_at >= su ? f : v->next_at, su);
+        goto step;
+    }
     if ((int32_t)(fm1_ms - v->next_at) > (int32_t)sm) {
         v->next_at = fm1_ms;                        /* (fallen behind: on from now) */
         v->next_f = 0;
@@ -1153,6 +1175,7 @@ static void ar_step(uint32_t l)                     /* a step: its note (or a re
     f = v->next_f + (sq & 0xFFFFu);                 /* (the next step a step's time after this one's due time) */
     v->next_at += (sq >> 16) + (f >> 16);
     v->next_f = (uint16_t)f;
+step:
     if (v->ver != rx.a_ver && (v->fresh || fm1_ms - rx.a_chg >= AR_SETTLE)) {   /* a new chord, settled: taken now,
                                                                                  * on this step */
         ar_build(l);
@@ -1190,12 +1213,23 @@ static void ar_tick(void)
 {
     uint32_t now = fm1_ms, l, hold = ar_base() * 4u;
     if (!rx.ann || (!rx.nhd && now - rx.last_ev > (hold > 1500u ? hold : 1500u))) {
+        ck.use &= 0x7Fu;
         rx.a_idle = 1;                              /* (no chord, or the guide silent a while: quiet) */
         return;
     }
-    for (l = 0; l < NLAYER; l++)
-        if (rx_in_ens(l) && (int32_t)(now - rx.av[l].next_at) >= 0)
+    for (l = 0; l < NLAYER; l++) {
+        if (!rx_in_ens(l))
+            continue;
+        if (rx.av[l].ck != ck.live) {               /* (a clock come, or gone: on from here) */
+            rx.av[l].ck = ck.live;
+            rx.av[l].next_at = ck.live ? clk_first(ar_step_u(l), 0) : now;
+            rx.av[l].next_f = 0;
+        }
+        if (ck.live)
+            ck.use |= 0x80u;
+        if ((int32_t)((ck.live ? clk_pos() : now) - rx.av[l].next_at) >= 0)
             ar_step(l);
+    }
 }
 
 static void rx_mode_set(uint32_t m)                 /* REACT, SHADOW or ARPEGGIO (PRESETS on the page): the notes let go */
@@ -1320,7 +1354,7 @@ static uint32_t rx_nk(void) { return rx.mode == RXM_ARP ? 6u : 4u; }   /* (KNOB 
 static void rx_knob(uint32_t j, int32_t s)        /* the page: KNOB 1 .. 4 (ARPEGGIO: SELECT, ALGORITHM too) */
 {
     rx_defaults();
-    rx_kv()[j] = (int8_t)clampi(rx_kv()[j] + 2 * s, 0, 100);
+    rx_kv()[j] = ck.live && rx.mode == RXM_ARP && !j ? clk_rate_turn(rx.ak[0], s) : (int8_t)clampi(rx_kv()[j] + 2 * s, 0, 100);
     if (rx.mode == RXM_ARP && (j == 1u || j == 2u || j == 4u))
         ar_form();                                  /* (RELATION, MOTION, RANGE: the tracks dealt again) */
     if (rx.mode == RXM_REACT && (j == 3u || j == 2u))

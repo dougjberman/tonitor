@@ -1,0 +1,559 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * dougjberman's fork: MIDI notes in the scale (SNAP, DEGREE), CC 120 / 123, the pedal, WHEEL and BEND, the macros'
+ * CCs, an incoming clock (BRICKLAYER, ARPEGGIO), its settings kept. The notes are read from the events posted to the
+ * audio, which does not run here. (host.c includes this; tests/run_tests.sh: build/host fork build/screens) */
+#include "midi_uart.c"
+static uint32_t fk_fail, fk_checks;
+#define FK(c, what) do { fk_checks++; if (!(c)) { fk_fail++; printf("FAIL fork line %d: %s\n", __LINE__, what); } } while (0)
+static uint8_t fk_on[NLAYER][128];               /* sounding, by the events */
+static struct { uint32_t ms; uint8_t l, n; } fk_log[4096];
+static uint32_t fk_n;
+static void fk_drain(void)
+{
+    while (ev_r != ev_w) {
+        ev_t e = evq[ev_r % EVQ];
+        ev_r++;
+        if (e.type == EV_ON) {
+            fk_on[e.layer][e.note & 127u] = 1;
+            if (fk_n < 4096u) {
+                fk_log[fk_n].ms = fm1_ms;
+                fk_log[fk_n].l = e.layer;
+                fk_log[fk_n++].n = e.note;
+            }
+        } else if (e.type == EV_OFF)
+            fk_on[e.layer][e.note & 127u] = 0;
+    }
+}
+static uint32_t fk_sounding(uint32_t l)
+{
+    uint32_t n, r = 0;
+    for (n = 0; n < 128u; n++)
+        r += fk_on[l][n];
+    return r;
+}
+static void fk_send(uint32_t st, uint32_t d1, uint32_t d2)     /* over the TRS jack, a byte at a time */
+{
+    um_byte(st);
+    um_byte(d1);
+    um_byte(d2);
+    ui_input();
+    fk_drain();
+}
+#define ON(n) fk_send(0x91, n, 100)
+#define OFF(n) fk_send(0x81, n, 0)
+#define CC(c, v) fk_send(0xB1, c, v)
+static int fk_only(uint32_t n) { return fk_on[ui.sel][n] && fk_sounding(ui.sel) == 1u; }
+static int fk_none(void)
+{
+    uint32_t l, r = 0;
+    for (l = 0; l < NLAYER; l++)
+        r += fk_sounding(l);
+    return !r;
+}
+static void fk_key(uint32_t scale, uint32_t root) { ui.scale = (uint8_t)scale; ui.root = (uint8_t)root; }
+static int fk_in(uint32_t n) { return (int)((scale_mask() >> (n % 12u)) & 1u); }
+
+/* the room's clock: bpm (0: none), run ms on, the main loop every 3 ms (now and then 75, a page being sent) */
+static double fk_tick, fk_bpm;
+static void fk_run(uint32_t ms)
+{
+    uint32_t end = fm1_ms + ms, pass = 0;
+    while (fm1_ms != end) {
+        fm1_ms++;
+        if (fk_bpm > 0)
+            while (fk_tick <= fm1_ms) {
+                um_byte(0xF8);
+                fk_tick += 60000.0 / 24 / fk_bpm;
+            }
+        if (++pass % 3u == 0u) {
+            if (pass % 501u < 75u)
+                seq_tick();                          /* (main.c's lcd_idle: the steps go on) */
+            else
+                ui_input();
+            fk_drain();
+        }
+    }
+}
+/* the steps heard since from: how far each is from a multiple of `step` ms after `t0`, at most (ms) */
+static double fk_off_grid(uint32_t from, double t0, double step)
+{
+    double w = 0;
+    uint32_t i;
+    for (i = from; i < fk_n; i++) {
+        double x = (fk_log[i].ms - t0) / step, d = fabs(x - floor(x + 0.5)) * step;
+        w = d > w ? d : w;
+    }
+    return w;
+}
+static void fk_bricks(uint32_t l, uint32_t n)
+{
+    uint32_t i;
+    bl_defaults(l);
+    bl.on[l] = 1;
+    for (i = 0; i < n; i++)
+        bl_add(l, (int32_t)i, 0);
+}
+static void fk_setting(const char *part, const char *row, int32_t turns)   /* through the page, as by hand */
+{
+    uint32_t k;
+    setup_btn();
+    setup_poll();                                    /* (the main loop's pass: the page seen up) */
+    press_btn(B_SAVE);                               /* MIDI */
+    for (k = 0; k < 9u && strcmp(SET_PART[SET_SECTION[0].p0 + set.pc - 1u].name, part); k++) {
+        host_enc[PANEL_ENC[EN_PRESET]] = 1;
+        ui_input();
+    }
+    press_btn(B_SAVE);
+    for (k = 0; k < 9u && strcmp(SET_PART[set.part].rows[set.row - 1u].name, row); k++) {
+        host_enc[PANEL_ENC[EN_PRESET]] = 1;
+        ui_input();
+    }
+    press_btn(B_SAVE);
+    host_enc[PANEL_ENC[EN_PRESET]] = turns;
+    ui_input();
+}
+static void fk_leave(const char *dir, const char *shot)
+{
+    char path[256];
+    ui.force = 1;
+    ui_draw();
+    snprintf(path, sizeof path, "%s/%s", dir, shot);
+    ppm(path);
+    press_btn(B_SAVE);
+    ui.force = 1;
+    ui_draw();
+    snprintf(path, sizeof path, "%s/set-%s", dir, shot);
+    ppm(path);
+    while (ui.set_page) {
+        press_phys(KEY_SHIFT, 1);
+        press_btn(B_SAVE);
+        press_phys(KEY_SHIFT, 0);
+    }
+    setup_poll();
+    fk_drain();
+}
+
+static void fk_notes(void)
+{
+    uint32_t n, s, r, bad;
+    mcfg.scale = MSC_OFF;
+    fk_key(0, 0);
+    ON(61);
+    FK(fk_only(61), "SCALE OFF: 61 plays 61 on the AUTO track");
+    OFF(61);
+    FK(fk_none(), "and stops");
+    mcfg.scale = MSC_SNAP;
+    ON(61);
+    FK(fk_only(60), "SNAP, C MAJOR: 61 plays 60");
+    OFF(61);
+    FK(fk_none(), "its note-off lets 60 go");
+    for (bad = 0, s = 0; s < NSCALE; s++)
+        for (r = 0; r < 12u; r++)
+            for (n = 0; n < 128u; n++) {
+                int32_t to;
+                fk_key(s, r);
+                mcfg.scale = MSC_SNAP;
+                to = mi_map(n);
+                bad += to < 0 || to > 127 || !fk_in((uint32_t)to) || (fk_in(n) && to != (int32_t)n);
+                mcfg.scale = MSC_DEGREE;
+                to = mi_map(n);
+                bad += to > 127 || (to >= 0 && !fk_in((uint32_t)to)) || (to < 0) != ((0x54Au >> (n % 12u)) & 1u);
+            }
+    FK(!bad, "every key, scale and root: SNAP and DEGREE in the scale, 0 .. 127; SNAP leaves the scale's own notes");
+    mcfg.scale = MSC_DEGREE;
+    fk_key(0, 2);
+    ON(48);
+    FK(fk_only(50), "DEGREE, D MAJOR: C3 plays D3");
+    OFF(48);
+    ON(50);
+    FK(fk_only(52), "D3 plays E3");
+    OFF(50);
+    ON(52);
+    FK(fk_only(54), "E3 plays F#3");
+    OFF(52);
+    ON(60);
+    FK(fk_only(62), "C4 plays D4");
+    OFF(60);
+    ON(49);
+    FK(fk_none(), "C#3 plays nothing");
+    OFF(49);
+    ui.chord_on[ui.sel] = 1;
+    ON(48);
+    FK(fk_only(50), "the track's chord mode on: one key, one note (DEGREE)");
+    OFF(48);
+    mcfg.scale = MSC_SNAP;
+    fk_key(0, 0);
+    ON(61);
+    FK(fk_only(60), ".. (SNAP)");
+    OFF(61);
+    ui.chord_on[ui.sel] = 0;
+    n = fk_n;
+    ON(60);
+    ON(61);
+    FK(fk_only(60) && fk_n == n + 1u, "60 and 61 held, both 60: struck once");
+    OFF(61);
+    FK(fk_only(60), "61 let go: 60 sounds on");
+    OFF(60);
+    FK(fk_none(), "60 let go: it stops");
+    ON(61);
+    fk_key(0, 2);
+    OFF(61);
+    FK(fk_none(), "the root moved while held: what sounded is let go");
+    ON(48);
+    ui.sel = 1;
+    OFF(48);
+    ui.sel = 0;
+    FK(fk_none(), "another track chosen while held: let go where it was struck");
+    fk_key(0, 0);
+    for (n = 0; n < 128u; n++)                       /* a run up the whole keyboard, legato */
+        fk_send(0x91, n, 1u + n % 127u), OFF(n ? n - 1u : 0u);
+    OFF(127);
+    FK(fk_none(), "a legato chromatic run: nothing hangs");
+    ON(61);
+    um_byte(0x91), um_byte(61), um_byte(90), um_byte(61), um_byte(0);   /* (again, no off between; an off as velocity 0) */
+    ui_input();
+    fk_drain();
+    FK(fk_none(), "a key struck twice, let go once: nothing hangs");
+}
+static void fk_live(void)
+{
+    uint32_t k;
+    int8_t was;
+    mcfg.scale = MSC_SNAP;
+    fk_key(0, 0);
+    press_key(4, 1);                                 /* (the FM-1's own key: C4) */
+    fk_drain();
+    ON(64);
+    ON(68);
+    FK(fk_sounding(ui.sel) == 3u, "a key of the FM-1's and two of MIDI's");
+    CC(123, 0);
+    FK(fk_sounding(ui.sel) == 1u, "CC 123: MIDI's stop, the FM-1's goes on");
+    OFF(64);
+    OFF(68);
+    press_key(4, 0);
+    fk_drain();
+    FK(fk_none(), "and it stops when let go");
+    ON(61);
+    FK(fk_only(60), "after CC 123 a note plays ..");
+    OFF(61);
+    FK(fk_none(), ".. and stops");
+    mcfg.rcv_cc = 0;
+    ON(60);
+    CC(120, 0);
+    FK(fk_none(), "CC 120, RECEIVE > CC OFF: still heard");
+    OFF(60);
+    mcfg.rcv_cc = 1;
+    CC(64, 127);
+    ON(60);
+    OFF(60);
+    FK(fk_only(60), "the pedal down: a note let go sounds on");
+    k = fk_n;
+    ON(61);
+    FK(fk_only(60) && fk_n == k + 1u, "struck again under the pedal (by a key that snaps to it): heard again");
+    CC(64, 0);
+    FK(fk_only(60), "the pedal up: a key still down sounds on");
+    OFF(61);
+    FK(fk_none(), "and stops");
+    CC(64, 100);
+    ON(67);
+    OFF(67);
+    ui.sel = 1;
+    CC(64, 20);
+    ui.sel = 0;
+    FK(fk_none(), "the pedal up with another track chosen: nothing hangs");
+    CC(64, 127);
+    ON(67);
+    OFF(67);
+    CC(123, 0);
+    FK(fk_none(), "CC 123 under the pedal: silence");
+    ON(67);
+    OFF(67);
+    FK(fk_none(), "and the pedal is up");
+    /* channel 1: nothing of it (AUTO 2, the tracks' own channels off) */
+    was = ui.level[0];
+    k = fk_n;
+    ON(60);
+    fk_send(0x90, 60, 100);
+    fk_send(0x80, 60, 0);
+    fk_send(0xB0, 55, 9);
+    fk_send(0xB0, 66, 9);
+    fk_send(0xB0, 77, 9);
+    fk_send(0xB0, 88, 9);
+    fk_send(0xB0, 7, 9);
+    fk_send(0xB0, 123, 0);
+    FK(fk_only(60) && fk_n == k + 1u && ui.level[0] == was, "channel 1's notes and CCs: nothing (nor its note-off for ours)");
+    OFF(60);
+    FK(fk_none(), "ours stops with its own");
+    /* the macros' CCs, the wheel, the bend */
+    CC(16, 127);
+    FK(ui.mac[0][ui.engine[0]][0] == MAC_MAX, "MACROS 16-19: CC 16 the first macro");
+    mcfg.mac_cc = 1;
+    CC(20, 0);
+    CC(16, 127);
+    FK(ui.mac[0][ui.engine[0]][0] == -MAC_MAX, "MACROS 20-23: CC 20, and CC 16 no longer");
+    CC(23, 127);
+    FK(ui.mac[0][ui.engine[0]][3] == MAC_MAX, "CC 23 the fourth");
+    mcfg.mac_cc = 0;
+    memset(&lay_mod[0], 0, sizeof lay_mod[0]);
+    lay_mod[0].s[0].src = MSRC_WHEEL;
+    lay_mod[0].s[0].dst = MD_FLT;
+    lay_mod[0].s[0].amt = 100;
+    CC(1, 0);
+    mod_block(0);
+    FK(!mst[0].off[MD_FLT], "WHEEL at rest: nothing moved");
+    CC(1, 127);
+    mod_block(0);
+    FK(mst[0].off[MD_FLT] >= FLT_MAX - 1, "WHEEL up: the filter its whole swing");
+    lay_mod[0].s[0].src = MSRC_BEND;
+    fk_send(0xE1, 0, 64);
+    mod_block(0);
+    FK(!mst[0].off[MD_FLT], "BEND at rest: nothing");
+    fk_send(0xE1, 0, 0);
+    mod_block(0);
+    FK(mst[0].off[MD_FLT] <= -FLT_MAX + 1, "BEND down: the whole swing down");
+    fk_send(0xE1, 0, 64);
+    memset(&lay_mod[0], 0, sizeof lay_mod[0]);
+}
+static void fk_clock(const char *dir)
+{
+    uint32_t n0, k, bad;
+    double t0;
+    char path[256];
+    mcfg.clock = 1;
+    mcfg.start = 0;
+    fk_bricks(0, 4);
+    bl.len[0] = 4;                                   /* (a note a step) */
+    fk_bpm = 120;
+    fk_tick = fm1_ms + 5.3;
+    fk_run(1700);
+    FK(ck.live && clk_bpm() >= 119u && clk_bpm() <= 121u, "120 BPM read");
+    n0 = fk_n;
+    bl_set_run(0, 1);
+    fk_run(8000);
+    k = fk_n - n0;
+    FK(k >= 63u && k <= 66u, "1/16 at 120 BPM: 8 steps a second");
+    t0 = fk_log[n0 + 1u].ms;
+    FK(fk_off_grid(n0 + 1u, t0, 125.0) <= 7.0, "every step on its tick");
+    FK(fk_off_grid(fk_n - 8u, t0, 125.0) <= 7.0, "and no drift after 8 s");
+    /* a second track started off the beat: on the first's grid */
+    fk_bricks(1, 3);
+    fk_run(61);
+    n0 = fk_n;
+    bl_set_run(1, 1);
+    fk_run(2000);
+    for (k = n0, bad = 0; k < fk_n; k++)
+        if (fk_log[k].l == 1u) {
+            double x = (fk_log[k].ms - t0) / 125.0;
+            bad += fabs(x - floor(x + 0.5)) * 125.0 > 7.0;
+        }
+    FK(!bad, "a track started off the beat falls in with the one playing");
+    bl_set_run(1, 0);
+    /* the RATE by the knob: divisions; its page */
+    ui.bl_page = 1;
+    bl_knob(0, 1, 1);
+    FK(!strcmp(CLK_DNAME[clk_div_ix(bl.rate[0])], "1/16T"), "RATE: a click, a division");
+    ui.force = 1;
+    ui.msg_until = 0;
+    ui_draw();
+    snprintf(path, sizeof path, "%s/fork-bricks-rate.ppm", dir);
+    ppm(path);
+    bl_knob(0, 1, -1);
+    ui.bl_page = 0;
+    /* a new tempo: followed within a beat */
+    fk_bpm = 90;
+    fk_run(700);
+    n0 = fk_n;
+    fk_run(8000);
+    k = fk_n - n0;
+    FK(k >= 47u && k <= 49u && clk_bpm() >= 89u && clk_bpm() <= 91u, "90 BPM followed: 6 steps a second");
+    /* HALF and DOUBLE SPEED, on the grid */
+    bl.spd[0] = LS_DOUBLE;
+    n0 = fk_n;
+    fk_run(4000);
+    FK(fk_n - n0 >= 46u && fk_n - n0 <= 50u, "DOUBLE SPEED: 12 a second");
+    bl.spd[0] = LS_NORMAL;
+    /* VARIATION: the notes vary, the grid holds */
+    bl.unst[0] = 60;
+    t0 = 0;
+    fk_run(3000);
+    FK(bl.pace[0] == Q16 && (bl.due[0] - ck.org) % clk_div(bl.rate[0]) == 0u, "VARIATION does not take it off the clock");
+    bl.unst[0] = 0;
+    /* the clock gone: on at the free rate; back: on it again */
+    fk_bpm = 0;
+    fk_run(700);
+    FK(!ck.live && bl.run[0], "no ticks for half a second: the clock is lost, the sequence plays on");
+    bl_release(0);
+    n0 = fk_n;
+    fk_run(8000);
+    k = fk_n - n0;
+    FK(k >= 21u && k <= 24u, "at its free rate (50: 2.8 a second)");
+    fk_bpm = 120;
+    fk_tick = fm1_ms + 9.7;
+    fk_run(1000);
+    n0 = fk_n;
+    fk_run(4000);
+    FK(ck.live && fk_n - n0 >= 31u && fk_n - n0 <= 33u, "the clock back: followed again");
+    bl_set_run(0, 0);
+    /* Start and Stop */
+    um_byte(0xFC);
+    fk_run(50);
+    n0 = fk_n;
+    um_byte(0xFA);
+    fk_run(500);
+    FK(fk_n == n0, "START OFF: a Start does not play");
+    bl_set_run(0, 1);
+    FK(ck.beat, "but says where the beat is");
+    bl_set_run(0, 0);
+    mcfg.start = 1;
+    n0 = fk_n;
+    um_byte(0xFA);
+    t0 = fk_tick;                                    /* (the next tick: beat one) */
+    fk_run(3000);
+    FK(fk_n > n0 && fk_log[n0].ms - t0 <= 7.0, "START ON: a Start plays, on the tick after it");
+    FK(fk_log[n0].n == scale_note(0, 0), "from the first step");
+    FK(fk_off_grid(n0, t0, 125.0) <= 7.0, "on the beat");
+    um_byte(0xFC);
+    fk_run(200);
+    n0 = fk_n;
+    fk_run(1000);
+    FK(!bl.run[0] && fk_n == n0, "a Stop stops");
+    k = bl.pos[0];
+    um_byte(0xFB);
+    fk_run(40);
+    FK(bl.run[0], "a Continue goes on");
+    um_byte(0xFC);
+    fk_run(100);
+    (void)k;
+    /* running status across a tick; TRS IN off: no clock */
+    um_byte(0x91), um_byte(72), um_byte(0xF8), um_byte(80), um_byte(0xF8), um_byte(76), um_byte(80);
+    ui_input();
+    fk_drain();
+    FK(fk_on[0][72] && fk_on[0][76], "a tick inside a message, and running status after it");
+    um_byte(72), um_byte(0), um_byte(76), um_byte(0);
+    ui_input();
+    fk_drain();
+    FK(fk_none(), "both let go");
+    fk_run(100);
+    mcfg.trs_in = 0;
+    fk_run(1000);
+    FK(!ck.live, "TRS IN OFF: its clock is not followed");
+    mcfg.trs_in = 1;
+    mcfg.start = 0;
+    fk_run(1000);
+    FK(ck.live, "ON: again");
+    /* two clocks: the first is kept */
+    for (k = 0; k < 30u; k++) {
+        clk_rt(0xF8, CLK_USB);
+        fk_run(20);
+    }
+    FK(clk_bpm() >= 119u && clk_bpm() <= 121u, "a second clock, on USB: not mixed in");
+}
+static void fk_arp(const char *dir)
+{
+    uint32_t n0, i, bad = 0, steps = 0;
+    double t0, w = 0;
+    char path[256];
+    bl.on[0] = 0;
+    mcfg.scale = MSC_SNAP;
+    fk_key(1, 9);                                    /* A MINOR */
+    rx_defaults();
+    rx.mask = 1u << 2 | 1u << 4;
+    rx_mode_set(RXM_ARP);
+    rx.ak[1] = rx.ak[3] = rx.ak[5] = 0;              /* (RELATION, MUTATE, CHANCE 0: the plain pulse) */
+    rx_set(1);
+    ar_form();
+    for (i = 0; i < NLAYER; i++)
+        rx.a[i].chr = RC_PLUCK;                      /* (no texture: those step four times slower) */
+    fk_run(200);
+    n0 = fk_n;
+    t0 = fm1_ms;
+    ON(61);
+    ON(66);
+    ON(70);
+    fk_run(6000);
+    for (i = n0; i < fk_n; i++) {
+        bad += !fk_in(fk_log[i].n);
+        steps += fk_log[i].l == 2u;
+    }
+    FK(!bad && steps > 40u, "ARPEGGIO over chromatic keys, SNAP: every note in the scale");
+    FK(steps >= 47u && steps <= 49u, "and at 1/16 of 120 BPM");
+    for (i = n0 + 6u; i < fk_n; i++) {               /* (the first a moment late: the chord gathered) */
+        double x = (fk_log[i].ms - t0) / 125.0, d = fabs(x - floor(x + 0.5)) * 125.0;
+        w = d > w ? d : w;
+    }
+    FK(w <= 20.0, "its beat where the chord was struck");
+    rx.ak[1] = 100;                                  /* RELATION: the tracks at their own ratios, one grid */
+    ar_form();
+    fk_run(3000);
+    for (i = 0; i < NLAYER; i++)
+        if (rx_in_ens(i))
+            bad += (rx.av[i].next_at - ck.org) % ar_step_u(i) != 0u;
+    FK(!bad, "RELATION: each track's steps still on the grid");
+    ui.rx_page = 1;
+    rx_focus = 0;
+    ui.msg_until = 0;
+    ui.force = 1;
+    ui_draw();
+    snprintf(path, sizeof path, "%s/fork-arp-rate.ppm", dir);
+    ppm(path);
+    ui.rx_page = 0;
+    OFF(61);
+    OFF(66);
+    OFF(70);
+    rx_set(0);
+    fk_run(300);
+    FK(!(ck.use & 0x80u), "off: the grid is free again");
+}
+static void fk_settings(const char *dir)
+{
+    midi_cfg_t c;
+    ON(60);
+    fk_setting("RECEIVE", "SCALE", 2);
+    fk_leave(dir, "fork-scale.ppm");
+    FK(mcfg.scale == MSC_DEGREE, "SCALE set to DEGREE from its page");
+    FK(fk_none(), "a note held as a setting changes: let go");
+    OFF(60);
+    fk_setting("RECEIVE", "MACROS", 1);
+    fk_leave(dir, "fork-macros.ppm");
+    fk_setting("CLOCK", "FOLLOW", 1);
+    fk_leave(dir, "fork-clock.ppm");
+    FK(mcfg.mac_cc == 1u && mcfg.clock == 1u, "MACROS and FOLLOW set");
+    memset(&mcfg, 0, sizeof mcfg);
+    ses_scan(1);
+    setup_load();
+    FK(mcfg.scale == MSC_DEGREE && mcfg.mac_cc == 1u && mcfg.clock == 1u && !mcfg.start && mcfg.auto_ch == 2u, "kept across a restart");
+    c = mcfg;
+    c.lights = 2;
+    lights_record(&c, MIDI_CFG_LIT);                 /* official build 76's record */
+    FK(!mcfg.scale && !mcfg.mac_cc && !mcfg.clock && !mcfg.start && mcfg.lights == 2u && mcfg.auto_ch == 2u,
+       "official build 76's settings load, the fork's OFF");
+    c.scale = 9;
+    c.clock = 7;
+    lights_record(&c, sizeof c);
+    FK(!mcfg.scale && !mcfg.clock && mcfg.auto_ch == 2u, "a value out of range: OFF");
+}
+static int cmd_fork(const char *dir)
+{
+    uint32_t i;
+    memset(host_flash, 0xFF, sizeof host_flash);
+    layers_init();
+    ui_init();
+    sounds_init();
+    ses_scan(1);
+    setup_load();
+    FK(!mcfg.scale && !mcfg.clock && !mcfg.start && !mcfg.mac_cc, "as the official build, until set otherwise");
+    for (i = 0; i < NLAYER; i++)
+        mcfg.in_ch[i] = 0;
+    mcfg.auto_ch = 2;                                /* (Doug's: the keys on channel 2, to the chosen track) */
+    fk_drain();
+    memset(fk_on, 0, sizeof fk_on);
+    fk_notes();
+    fk_live();
+    fk_clock(dir);
+    fk_arp(dir);
+    fk_run(3000);
+    mcfg.scale = mcfg.clock = 0;
+    fk_settings(dir);
+    printf("fork: %u checks, %u failed\n", fk_checks, fk_fail);
+    return fk_fail != 0u;
+}

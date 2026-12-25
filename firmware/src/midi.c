@@ -3,7 +3,7 @@
  * channel, as they start and end (the keys', the loops', the sequencers', MIDI's), when SEND NOTES is on. The main
  * loop's packets (the CCs sent, setup.c) wait in a ring of their own, which the ISR empties into usb.c's at each
  * block (one producer for usb.c's ring). After BIGORNA builds 46 and 47; no clock, transport or program changes
- * here (Tonitor has no tempo or patterns). */
+ * sent (a clock coming in: clock.c). */
 
 typedef struct {
     uint8_t in_ch[NLAYER];       /* each track's channel in, 0 off, 1 .. 16 */
@@ -15,13 +15,17 @@ typedef struct {
     uint8_t reader;              /* (GLOBAL SETUP's SETTINGS) the SCREEN READER on (voice.c) .. */
     uint8_t rate;                /* .. its SPEECH RATE, 0 .. 4 (1 .. 5 shown) */
     uint8_t lights;              /* the KEY LIGHTS: 0 OFF, 1 LO, 2 HI (setup.c lights_tick) */
+    uint8_t scale;               /* (dougjberman's fork, midi_keys.c) RECEIVE's SCALE: 0 OFF, 1 SNAP, 2 DEGREE .. */
+    uint8_t mac_cc;              /* .. the macros' CCs: 0 16 .. 19, 1 20 .. 23 .. */
+    uint8_t clock, start;        /* .. an incoming clock followed, its Start and Stop too (clock.c) */
 } midi_cfg_t;
 #define MIDI_CFG_OLD 19u         /* (the size before USB AUDIO, build 62: such a record still loads) */
 #define MIDI_CFG_AUD 20u         /* (.. and before SETTINGS, build 73) */
 #define MIDI_CFG_RDR 21u         /* (.. and before SPEECH RATE, a test build of 73) */
 #define MIDI_CFG_RTE 22u         /* (.. and before KEY LIGHTS, build 76) */
-#define MIDI_CFG0 {{1, 2, 3, 4, 5, 6}, 16, {1, 2, 3, 4, 5, 6}, 1, 1, 0, 0, 1, 1, 0, 0, 1, 0}
-_Static_assert(sizeof(midi_cfg_t) == MIDI_CFG_AUD + 3u, "SETTINGS after the older settings");
+#define MIDI_CFG_LIT 23u         /* (.. and before the fork's own: official build 76) */
+#define MIDI_CFG0 {{1, 2, 3, 4, 5, 6}, 16, {1, 2, 3, 4, 5, 6}, 1, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0}
+_Static_assert(sizeof(midi_cfg_t) == MIDI_CFG_LIT + 4u, "the fork's settings after the official ones");
 static midi_cfg_t mcfg = MIDI_CFG0;
 
 static uint16_t midi_held[NLAYER][8];            /* (each track's notes sent on, a bit each: one off each) */

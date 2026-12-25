@@ -1,3 +1,10 @@
+> **dougjberman's fork** of [nzimas/tonitor](https://github.com/nzimas/tonitor) (official build 76), for playing the
+> FM-1 from a MIDI keyboard with a band: incoming notes put in the scale (SNAP, DEGREE), BRICKLAYER and ARPEGGIO on an
+> incoming MIDI clock, all notes off, the sustain pedal, the mod wheel and pitch bend as modulation sources. All of it
+> is in GLOBAL SETUP > MIDI and off until set; [CHANGELOG.md](CHANGELOG.md) says how each works. Its code is in
+> `firmware/src/midi_keys.c` and `firmware/src/clock.c`, its tests in `tests/host/fork.c`; the rest is Tonitor's.
+> GPL-3.0-only, as Tonitor is. The firmware: the Actions tab, the newest run, `tonitor-fork`.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">

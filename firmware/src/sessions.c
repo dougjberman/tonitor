@@ -836,6 +836,7 @@ static void ses_fresh(uint32_t num)
         ev_post(EV_STOP, l, 0, 0);
         ev_post(EV_LOOP_CLEAR, l, 0, 0);
     }
+    mi_forget();
     ses_events_drain();
     snap_reset();                                       /* (no snapshots yet) */
     memset(lay_mod, 0, sizeof lay_mod);
@@ -1176,6 +1177,7 @@ static int ses_load(uint32_t i)
         ev_post(EV_STOP, l, 0, 0);
         ev_post(EV_LOOP_CLEAR, l, 0, 0);
     }
+    mi_forget();
     ses_events_drain();
     ss_begin(SS_READ, base);                            /* then read again, field by field */
     ses_in(0, sizeof h);

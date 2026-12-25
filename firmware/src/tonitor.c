@@ -63,6 +63,7 @@ bootguard_t bootguard __attribute__((section(".noinit")));
 #include "bayarea.c"
 #include "hive.c"
 #include "obrador.c"
+#include "clock.c"               /* (an incoming MIDI clock: usb.c and midi_uart.c give it the ticks) */
 #include "usb.c"
 #include "midi_uart.c"
 #include "reverb.c"

@@ -4,6 +4,12 @@
 # tools/gen_voice.py packs them into voice_dict.h; tests/host/voice_demo.c -c speaks every one.
 #
 # numbers and signs
+degree	D IH0 G R IY1
+follow	F AA1 L OW0
+macros	M AE1 K R OW0 Z
+snap	S N AE1 P
+start	S T AA1 R T
+wheel	W IY1 L
 zero	Z IH1 R OW0
 one	W AH1 N
 two	T UW1
