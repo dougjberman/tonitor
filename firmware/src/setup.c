@@ -408,6 +408,7 @@ static void mcc_set(uint32_t t, uint32_t cc, uint32_t v)
 static void midi_take(void)
 {
     clk_show();
+    mi_pass();
     while (mi_r != mi_w) {
         uint32_t pkt = midi_in_q[mi_r % MQ], cin = pkt & 15u, trs = (pkt >> 4) & 15u;
         uint32_t ch = ((pkt >> 8) & 15u) + 1u, d1 = (pkt >> 16) & 0x7Fu, d2 = (pkt >> 24) & 0x7Fu, m = 0, t;

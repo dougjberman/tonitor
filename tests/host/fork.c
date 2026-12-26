@@ -215,6 +215,96 @@ static void fk_notes(void)
     fk_drain();
     FK(fk_none(), "a key struck twice, let go once: nothing hangs");
 }
+static void fk_pass(void)
+{
+    uint32_t k;
+    for (k = 0; k < 4u; k++) {
+        fm1_ms += 3;
+        ui_input();
+        fk_drain();
+    }
+}
+static void fk_black(void)                       /* DEGREE: the black keys, the FM-1's functions */
+{
+    static const uint8_t MK[11] = {49, 51, 54, 56, 58, 61, 63, 66, 68, 70, 73}, PK[11] = {1, 3, 5, 8, 10, 13, 15, 17, 20, 22, 25};
+    uint32_t k, bad = 0, n = 0;
+    mcfg.scale = MSC_DEGREE;
+    for (k = 0; k < 11u; k++)
+        bad += mi_func(MK[k]) != 1u << PK[k] || white_ix(PK[k]) >= 0;
+    for (k = 0; k < 128u; k++)
+        n += mi_func(k) != 0;
+    FK(!bad && n == 11u, "C#3 .. C#5: the FM-1's eleven black keys in order, no others");
+    mcfg.scale = MSC_SNAP;
+    FK(!mi_func(49), "SNAP: a black key is a note");
+    mcfg.scale = MSC_DEGREE;
+    ui.path[0] = PATH_OPEN;
+    um_byte(0x91), um_byte(49), um_byte(100), um_byte(49), um_byte(0);   /* (a tap within one pass) */
+    ui_input();
+    ui_input();
+    ui_input();
+    FK(ui.path[0] == PATH_AMBIENT, "C#3 tapped, however fast: AMBIENT");
+    ON(49);
+    fk_run(700);
+    FK(ui.path[0] == PATH_EXP, "held 0.6 s: EXPERIMENTAL");
+    OFF(49);
+    fk_pass();
+    ON(51);
+    fk_pass();
+    FK(pf.held, "D#3 held: PERF FX");
+    OFF(51);
+    fk_pass();
+    FK(!pf.held, "let go: over");
+    ON(51);
+    fk_pass();
+    CC(123, 0);
+    fk_pass();
+    FK(!pf.held, "CC 123: a function held is let go");
+    OFF(51);
+    ON(51);
+    fk_send(0x80, 51, 0);
+    fk_pass();
+    FK(pf.held, "a note-off on channel 1: not ours");
+    CC(64, 127);
+    OFF(51);
+    fk_pass();
+    FK(!pf.held, "the pedal does not hold a function");
+    CC(64, 0);
+    k = ui.chord_on[0];
+    ON(54);
+    fk_run(700);
+    OFF(54);
+    fk_pass();
+    FK(ui.chord_on[0] != k, "F#3 held: the track's chord mode");
+    ui.chord_on[0] = 0;
+    ON(70);
+    OFF(70);
+    fk_pass();
+    FK(ui.edit, "A#4: EDIT");
+    ON(70);
+    OFF(70);
+    fk_pass();
+    FK(!ui.edit, "again: off");
+    ON(73);
+    ON(68);
+    OFF(68);
+    OFF(73);
+    fk_pass();
+    FK(bl.on[0], "C#5 and G#4, SHIFT + black key 9: BRICKLAYER on");
+    ON(73);
+    ON(68);
+    OFF(68);
+    OFF(73);
+    fk_pass();
+    FK(!bl.on[0] && !mi_fn, "again: off, and no key left down");
+    ui.bl_page = 0;
+    ui.path[0] = PATH_OPEN;
+    n = fk_n;
+    for (k = 75; k < 128u; k++)
+        if ((0x54Au >> (k % 12u)) & 1u)
+            ON(k), OFF(k);
+    FK(fk_n == n && fk_none(), "the black keys above them: nothing");
+    fk_run(100);
+}
 static void fk_live(void)
 {
     uint32_t k;
@@ -548,6 +638,7 @@ static int cmd_fork(const char *dir)
     fk_drain();
     memset(fk_on, 0, sizeof fk_on);
     fk_notes();
+    fk_black();
     fk_live();
     fk_clock(dir);
     fk_arp(dir);

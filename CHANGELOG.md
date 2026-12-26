@@ -5,7 +5,8 @@
 Added (all off until set: as it comes, it plays as the official build does)
 - MIDI notes in key: GLOBAL SETUP > MIDI > RECEIVE > SCALE. SNAP moves each incoming note down to the nearest note
   of the FM-1's scale and root; DEGREE has the controller's white keys play the scale's steps, as the FM-1's own do
-  (C3 the root), and its black keys nothing. A note-off always ends the note its key began, whatever the scale, the
+  (C3 the root), and its black keys the FM-1's functions, counted from C3 as the manual counts them (C#3 black key 1,
+  AMBIENT .. A#4 10, EDIT; C#5 11, SHIFT), pressed, held and with SHIFT as there, on the chosen track. A note-off always ends the note its key began, whatever the scale, the
   root or the chosen track has become since; two keys on one note sound it once, and the last let go ends it.
 - An incoming MIDI clock: GLOBAL SETUP > MIDI > CLOCK > FOLLOW. BRICKLAYER's RATE and the ARPEGGIO play-along's become
   divisions of the beat (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32); the tempo is said when it is found, and beside

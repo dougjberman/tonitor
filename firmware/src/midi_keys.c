@@ -5,7 +5,9 @@
  *   SCALE  OFF     as they come
  *          SNAP    moved down to the scale's nearest note (below 0: an octave up)
  *          DEGREE  the white keys play the scale's steps, as the FM-1's own do: C3 (48) the root, D3 the next ..;
- *                  the black keys nothing. (Neither the track's octave nor the loops' transposition moves them: a
+ *                  the black keys its functions, counted from C3 up as the manual counts them: C#3 black key 1
+ *                  (AMBIENT) .. A#4 10 (EDIT), C#5 11 (SHIFT); pressed, held and with SHIFT as on the FM-1, on the
+ *                  chosen track. The black keys beyond them nothing. (Neither the track's octave nor the loops' transposition moves them: a
  *                  controller has its own octave keys)
  * One key, one note, always: a track's chord mode is the FM-1's keys' alone.
  *
@@ -17,6 +19,25 @@ static uint8_t mi_to[128];                       /* each key down (ui.midi_mask:
 static uint8_t mi_ch[128];                       /* .. and its channel, 1 .. 16 */
 static uint32_t mi_ped;                          /* the channels whose pedal is down (bit ch) */
 enum { MSC_OFF, MSC_SNAP, MSC_DEGREE };
+static uint32_t mi_fn_up;                        /* the functions let go, not yet seen down by a pass (mi_fn: ui.c) */
+
+static uint32_t mi_func(uint32_t key)            /* DEGREE: the FM-1's black key that this one is (its bit), 0 none */
+{
+    static const int8_t B[12] = {-1, 0, -1, 1, -1, -1, 2, -1, 3, -1, 4, -1};
+    static const uint8_t FN[11] = {KEY_AMB, KEY_PERF, KEY_CHORD, KEY_REV, KEY_PEND, KEY_RAND, KEY_HALF, KEY_DOUBLE,
+                                   KEY_ENV, KEY_EDIT, KEY_SHIFT};
+    int32_t k = B[key % 12u];
+    if (mcfg.scale != MSC_DEGREE || k < 0)
+        return 0;
+    k += (int32_t)(key / 12u) * 5 - SCALE_BASE / 12 * 5;
+    return k >= 0 && k < (int32_t)NELEM(FN) ? 1u << FN[k] : 0u;
+}
+/* before the MIDI in is read: what was let go last time has been seen down by now (a tap shorter than a pass counts) */
+static void mi_pass(void)
+{
+    mi_fn &= ~mi_fn_up;
+    mi_fn_up = 0;
+}
 
 static int32_t mi_map(uint32_t key)              /* the note a key plays, -1 none */
 {
@@ -67,8 +88,13 @@ static void mi_on(uint32_t ch, uint32_t m, uint32_t key, uint32_t vel)
     uint32_t t, k;
     int32_t n = mi_map(key);
     mi_drop(key, 0xFFu);                         /* (struck again, or still held by the pedal) */
-    if (n < 0)
+    if (n < 0) {                                 /* (DEGREE's black keys: functions) */
+        uint32_t f = mi_func(key);
+        mi_fn |= f;
+        mi_fn_up &= ~f;
+        mi_ch[key] = (uint8_t)ch;
         return;
+    }
     for (t = 0; t < NLAYER; t++) {
         uint32_t o;
         if (!((m >> t) & 1u))
@@ -90,6 +116,8 @@ static void mi_on(uint32_t ch, uint32_t m, uint32_t key, uint32_t vel)
 }
 static void mi_off(uint32_t ch, uint32_t key)
 {
+    if (!ui.midi_mask[key] && (mi_ch[key] & 0x1Fu) == ch)
+        mi_fn_up |= mi_func(key) & mi_fn;
     if (!ui.midi_mask[key] || (mi_ch[key] & 0x1Fu) != ch)   /* (another channel's key of that number: not this one) */
         return;
     if ((mi_ped >> ch) & 1u)
@@ -115,6 +143,7 @@ static void mi_quiet(uint32_t ch, uint32_t m)
 {
     uint32_t k;
     mi_ped &= ch ? ~(1u << ch) : 0u;
+    mi_fn_up = mi_fn;                            /* (a function held: let go) */
     for (k = 0; k < 128u; k++)
         if (ui.midi_mask[k])
             mi_drop(k, !ch || (mi_ch[k] & 0x1Fu) == ch ? 0xFFu : m);
@@ -123,7 +152,7 @@ static void mi_all_off(void) { mi_quiet(0, 0xFFu); }     /* (a setting of the MI
 static void mi_forget(void)                      /* (the tracks silenced, a session loaded: nothing is held) */
 {
     memset(ui.midi_mask, 0, sizeof ui.midi_mask);
-    mi_ped = 0;
+    mi_ped = mi_fn = mi_fn_up = 0;
 }
 
 /* ------------------------------------------------------------ clock --- */

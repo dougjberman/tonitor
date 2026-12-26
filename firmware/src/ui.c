@@ -841,6 +841,8 @@ static void setup_press(int sh);
 static void setup_preset(int32_t s);
 static void setup_draw(void);
 static void midi_take(void);
+static uint32_t mi_fn;                           /* (the fork: the black keys a MIDI keyboard holds, DEGREE: midi_keys.c) */
+#define KEYS_DOWN (fm1_in.notes | mi_fn)
 static void mi_forget(void);
 static void clk_poll(void);                      /* (midi_keys.c) */
 static void mod_knob(uint32_t l, uint32_t ix, uint32_t j, int32_t s);   /* (the MOD page: below) */
@@ -898,7 +900,7 @@ static void ui_input(void)
         l = ui.trk_down - 1u;
         if (!btn_bit(fm1_in.buttons, LAYER_BTN[l]))
             ui.trk_down = 0;
-        else if ((fm1_in.notes >> KEY_SHIFT) & 1u)
+        else if ((KEYS_DOWN >> KEY_SHIFT) & 1u)
             ui.trk_done = 1;                     /* (with SHIFT: the track's transposition, never a copy) */
         else if (!ui.trk_done && (uint32_t)(fm1_ms - ui.trk_t0) >= 800u) {
             char n[12] = "TRACK ";
@@ -916,7 +918,7 @@ static void ui_input(void)
             }
         }
     }
-    if (btn_bit(press, B_SEQ) && (fm1_in.notes >> KEY_SHIFT) & 1u) {   /* SHIFT and SEQ: the chosen track's modulation
+    if (btn_bit(press, B_SEQ) && (KEYS_DOWN >> KEY_SHIFT) & 1u) {   /* SHIFT and SEQ: the chosen track's modulation
                                                                          * thrown anew (both LFOs, the slots) */
         mod_random(ui.sel, next_seed());
         say("MOD RANDOM", 900);
@@ -948,7 +950,7 @@ static void ui_input(void)
         ui.sc_page = 0;
         ui.force = 1;
     }
-    if (btn_bit(press, B_ARP) && (fm1_in.notes >> KEY_SHIFT) & 1u) {   /* SHIFT and ARP: the presets, or back */
+    if (btn_bit(press, B_ARP) && (KEYS_DOWN >> KEY_SHIFT) & 1u) {   /* SHIFT and ARP: the presets, or back */
         if (ui.pre_page)
             ui.pre_page = 0;
         else {
@@ -972,7 +974,7 @@ static void ui_input(void)
         ui.pre_page = ui.set_page = ui.mod_page = ui.rx_page = 0;
         ui.force = 1;
     }
-    if (btn_bit(press, B_SAVE) && (fm1_in.notes >> KEY_SHIFT) & 1u) {   /* SHIFT and SAVE: the SESSIONS page; held,
+    if (btn_bit(press, B_SAVE) && (KEYS_DOWN >> KEY_SHIFT) & 1u) {   /* SHIFT and SAVE: the SESSIONS page; held,
                                                                          * GLOBAL SETUP; in it, back */
         if (ui.set_page)
             setup_press(1);
@@ -1020,7 +1022,7 @@ static void ui_input(void)
             save_long();
         }
     }
-    sh = (int)((fm1_in.notes >> KEY_SHIFT) & 1u);  /* (SHIFT read once: the knobs below all see the same) */
+    sh = (int)((KEYS_DOWN >> KEY_SHIFT) & 1u);  /* (SHIFT read once: the knobs below all see the same) */
     if (sh && !ui.snap_page && (s = enc_take(EN_K4)) != 0) {   /* SHIFT + KNOB 4: the track's delay send */
         ui.dsend[ui.sel] = (int8_t)clampi(ui.dsend[ui.sel] + 2 * s, 0, 100);
         level_pan_apply(ui.sel);
@@ -1145,7 +1147,7 @@ static void ui_input(void)
         }
     }
     if (btn_bit(press, B_HOME))                  /* a new sound; with SHIFT, of the same family */
-        new_sound((int)((fm1_in.notes >> KEY_SHIFT) & 1u));
+        new_sound((int)((KEYS_DOWN >> KEY_SHIFT) & 1u));
     if (ui.bl_page && bl.on[ui.sel] && btn_bit(press, B_REC)) {   /* BRICKLAYER's page: REC is its entry */
         if (sh) {                                /* SHIFT and REC: the last note out */
             if (bl.n[ui.sel])
@@ -1208,7 +1210,7 @@ static void ui_input(void)
         flash(d, "EMPTY", LAYER_COL[ui.sel]);
     }
     if (btn_bit(press, B_PLAY)) {
-        if ((fm1_in.notes >> KEY_SHIFT) & 1u) {  /* SHIFT and PLAY, any layer: every loop and sequencer stops if */
+        if ((KEYS_DOWN >> KEY_SHIFT) & 1u) {  /* SHIFT and PLAY, any layer: every loop and sequencer stops if */
             uint32_t l, playing = 0, kept = 0;   /* one plays, else every one there is starts, together */
             for (l = 0; l < NLAYER; l++) {
                 playing |= loop[l].play || bl.run[l] || bb.run[l];
@@ -1305,7 +1307,7 @@ static void ui_input(void)
         }
         say(m, 1200);
     }
-    if ((btn_bit(press, B_OCTDN) || btn_bit(press, B_OCTUP)) && (fm1_in.notes >> KEY_SHIFT) & 1u) {
+    if ((btn_bit(press, B_OCTDN) || btn_bit(press, B_OCTUP)) && (KEYS_DOWN >> KEY_SHIFT) & 1u) {
         char m[16] = "TRANSP ";                  /* SHIFT and OCT: every loop a step of the scale down or up; */
         int32_t lim = 2 * SCALE_N[ui.scale], t = -1, x;   /* a track's button held too: that track's loops only */
         for (l = 0; l < NLAYER; l++)
@@ -1390,7 +1392,7 @@ static void ui_input(void)
             mac_apply(ui.sel);
         }
     }
-    keys = fm1_in.notes;
+    keys = KEYS_DOWN;
     ch = keys ^ ui.keys;
     half = (ch & keys) >> KEY_HALF & 1u;
     if (half && (keys >> KEY_SHIFT & 1u)) {      /* SHIFT + it: the CPU page while it is held, not half speed */
