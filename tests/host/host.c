@@ -166,6 +166,7 @@ static void fm1_led_key(uint32_t id, int on) { if (id < 64u) host_led[id] = (uin
 #include "sessions.c"
 #include "setup.c"
 #include "backup.c"
+#include "autosave.c"
 
 /* the flash, emulated: NOR (erased to 0xFF, programming only clears bits); erases counted */
 static uint8_t host_flash[0x100000];

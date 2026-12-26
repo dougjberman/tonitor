@@ -701,6 +701,7 @@ static void fm1_main(void)
     fm1_guard_lock_top();
     fm1_irq_enable_all();
     fm1_delay_ms(700);
+    auto_load(!bootguard.failed && !(fm1_in.buttons >> PANEL_BTN[B_HOME] & 1u));   /* (as it was left; HOME held: new) */
     lcd_fill(0, 0, 240, 240, C_BLACK);
     ui.force = 1;
     healthy_since = fm1_ms;
@@ -813,11 +814,12 @@ static void fm1_main(void)
         }
 #endif
         {   /* nothing sounding, no key down, no loop going: the sessions' flash may be blanked a sector */
-            uint32_t l, quiet = !ui.keys && !ui.save_down && !rx.on;
+            uint32_t l, quiet = !ui.keys && !ui.save_down && !bk.on;
             for (l = 0; l < NLAYER && quiet; l++)
                 quiet = !layer_sounding(l) && !loop[l].play && loop[l].rec != LR_REC && !bl.run[l] && !bb.run[l];   /* (an
                                                          * erase stalls the main loop: not under the sequencers' notes) */
-            ses_idle((int)quiet);
+            auto_tick((int)quiet);               /* (the machine kept as it was left: autosave.c) */
+            ses_idle(quiet && !rx.on);
         }
         while ((uint32_t)(fm1_ms - m) < 15u)        /* ~60 frames a second at most */
             ui_input();

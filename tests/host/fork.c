@@ -622,6 +622,94 @@ static void fk_settings(const char *dir)
     lights_record(&c, sizeof c);
     FK(!mcfg.scale && !mcfg.clock && mcfg.auto_ch == 2u, "a value out of range: OFF");
 }
+static void fk_auto_run(uint32_t ms, int quiet)      /* the main loop's pass, every 16 ms */
+{
+    for (; ms >= 16u; ms -= 16u) {
+        fm1_ms += 16;
+        auto_tick(quiet);
+        ses_idle(quiet);
+    }
+}
+static void fk_restart(int ok)
+{
+    layers_init();
+    ui_init();
+    ui.seed += 77777u;
+    sounds_init();
+    scale_draw();
+    ses_scan(1);
+    auto_load(ok);
+}
+static uint32_t fk_autos(void) { int i = ses_find(AUTO_NUM); return i < 0 ? 0xFFFFu : ses.sect[i]; }
+static void fk_autosave(void)
+{
+    uint32_t s0, k, sum, n, seed;
+    ses_head_t h;
+    memset(host_flash, 0xFF, sizeof host_flash);
+    fk_restart(1);
+    fk_auto_run(20000, 1);
+    FK(fk_autos() == 0xFFFFu, "a new machine, untouched: not saved");
+    ui.flt[3] = 37;
+    ui.level[2] = 11;
+    fk_key(3, 7);
+    new_fm(1, 12345u, PATH_AMBIENT);
+    seed = fm_buf[1][fm_pub[1]].seed;
+    fk_auto_run(20000, 0);
+    FK(fk_autos() == 0xFFFFu, "changed, but sounding: not yet");
+    fk_auto_run(2000, 1);
+    FK(fk_autos() == 0xFFFFu, "2 s of silence: not yet");
+    fk_auto_run(3500, 1);
+    s0 = fk_autos();
+    FK(s0 != 0xFFFFu, "then saved");
+    sum = ses_sum();
+    k = ses.seq;
+    fk_auto_run(60000, 1);
+    FK(ses.seq == k, "nothing changed for a minute: not written again");
+    fk_restart(1);
+    FK(ui.flt[3] == 37 && ui.level[2] == 11 && ui.scale == 3u && ui.root == 7u && fm_buf[1][fm_pub[1]].seed == seed,
+       "switched off and on: as it was left");
+    FK(ses_sum() == sum, "to the last bit");
+    fk_restart(0);
+    FK(ui.flt[3] != 37, "HOME held, or after a failed start: a new machine");
+    fk_auto_run(20000, 1);
+    FK(fk_autos() == s0, "which does not write over what was left by itself");
+    fk_restart(1);
+    /* a knob being turned: not until it rests */
+    k = ses.seq;
+    for (n = 0; n < 12u; n++) {
+        ui.pan[0] = (int8_t)n;
+        fk_auto_run(1008, 1);
+    }
+    FK(ses.seq == k, "a value on the move: not written at each step");
+    fk_auto_run(3000, 1);
+    FK(ses.seq == k + 1u, "at rest: once");
+    /* the session loaded is remembered; the slots are the player's */
+    FK(ses_save(5) == SES_OK && ses.current == 5u, "session 5 saved by hand");
+    ses_flash_read(SES_LO + ses.sect[ses_find(5)] * SES_SECT, &h, sizeof h);
+    ui.flt[3] = -12;
+    fk_auto_run(6000, 1);
+    fk_restart(1);
+    FK(ui.flt[3] == -12 && ses.current == 5u, "at the next start: the change there, session 5 still the one");
+    {
+        ses_head_t g;
+        ses_flash_read(SES_LO + ses.sect[ses_find(5)] * SES_SECT, &g, sizeof g);
+        FK(!memcmp(&g, &h, sizeof g), "session 5 itself untouched");
+    }
+    FK(ses_load_slot(5) == SES_OK && ui.flt[3] == 37, "and loads as it was saved");
+    /* the store full (its free sectors taken away): what the player saves goes first */
+    fk_auto_run(6000, 1);
+    FK(ses_find(AUTO_NUM) >= 0, "(saved)");
+    for (n = 0; n < SES_NSECT; n++)
+        ses.used[n] = 1;
+    k = ses.n;
+    ui.flt[3] = 5;
+    fk_auto_run(6000, 1);
+    FK(ses.n == k && ses_find(AUTO_NUM) >= 0 && ses_find(5) >= 0, "the store full: the last copy kept, no session touched");
+    FK(ses_save(6) == SES_OK && ses_find(6) >= 0 && ses_find(5) >= 0 && ses_find(AUTO_NUM) < 0,
+       "a session saved by hand into a full store: into the autosave's place");
+    fk_restart(1);
+    FK(ses_find(5) >= 0 && ses_find(6) >= 0, "both sessions there at the next start");
+}
 static int cmd_fork(const char *dir)
 {
     uint32_t i;
@@ -645,6 +733,7 @@ static int cmd_fork(const char *dir)
     fk_run(3000);
     mcfg.scale = mcfg.clock = 0;
     fk_settings(dir);
+    fk_autosave();
     printf("fork: %u checks, %u failed\n", fk_checks, fk_fail);
     return fk_fail != 0u;
 }

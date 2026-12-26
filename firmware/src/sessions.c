@@ -516,6 +516,21 @@ static void ses_head_fill(ses_head_t *h, uint32_t num, uint32_t format, uint32_t
     h->head_crc = ses_crc((const uint8_t *)h, 30u, 0);
 }
 
+#define AUTO_NUM 1003u           /* (the fork: the machine as it was left, autosave.c; after GLOBAL SETUP's) */
+static uint8_t ses_auto;         /* (.. being written) */
+static void ses_drop(uint32_t num)                      /* a record gone from the store */
+{
+    int i = ses_find(num);
+    if (i < 0)
+        return;
+    ses_kill(ses.sect[i], ses.nsect[i]);
+    for (; i + 1 < ses.n; i++) {
+        ses.num[i] = ses.num[i + 1];
+        ses.sect[i] = ses.sect[i + 1];
+        ses.nsect[i] = ses.nsect[i + 1];
+    }
+    ses.n--;
+}
 /* room for a record of len bytes: free sectors, blank (erased now if they must be), marked dirty until it is
  * written and read back; the first, or -SES_FULL / -SES_FAIL */
 static int ses_place(uint32_t len, uint32_t *nsect)
@@ -523,6 +538,10 @@ static int ses_place(uint32_t len, uint32_t *nsect)
     uint32_t ns = (len + SES_SECT - 1u) / SES_SECT, k;
     int s = ses_alloc(ns);
     *nsect = ns;
+    if (s < 0 && !ses_auto && ses_find(AUTO_NUM) >= 0) {   /* (what the player saves goes before it) */
+        ses_drop(AUTO_NUM);
+        s = ses_alloc(ns);
+    }
     if (s < 0)
         return -SES_FULL;
     for (k = 0; k < ns; k++)
@@ -579,7 +598,7 @@ static int ses_save(uint32_t num)
     uint32_t tries;
     if (!ses.ok)
         return SES_NOFLASH;
-    if (num < 1u || num > SES_SLOTS)
+    if ((num < 1u || num > SES_SLOTS) && num != AUTO_NUM)
         return SES_FAIL;
     loop_gc_all();                                      /* (the loopers' events no one holds: not kept) */
     for (tries = 0; tries < 2u; tries++) {
@@ -590,21 +609,27 @@ static int ses_save(uint32_t num)
         ss_begin(SS_COUNT, 0);
         ss.pos = sizeof h;
         ses_emit();
+        if (num == AUTO_NUM)
+            ses_out(&ses.current, 2u);
         len = ss.pos;
         crc = ss.crc;
         ses_head_fill(&h, num, SES_FORMAT, len, crc);
+        ses_auto = num == AUTO_NUM;
         s = ses_place(len, &ns);
+        ses_auto = 0;
         if (s < 0)
             return -s;
         ss_begin(SS_WRITE, SES_LO + (uint32_t)s * SES_SECT);
         ses_out(&h, sizeof h);
         ses_emit();
+        if (num == AUTO_NUM)
+            ses_out(&ses.current, 2u);
         ss_end();
         if (ss.err)
             return SES_FAIL;
         if (ss.pos == len && ss.crc == crc) {
             int rc = ses_commit(num, s, ns, &h);
-            if (rc == SES_OK)
+            if (rc == SES_OK && num != AUTO_NUM)
                 ses.current = (uint16_t)num;
             return rc;
         }                                               /* (changed: those sectors left dirty, blanked later) */

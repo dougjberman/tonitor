@@ -1,5 +1,14 @@
 # Changelog
 
+## dougjberman's fork: 76-D2
+
+Added
+- The machine is kept as you leave it, and there at the next start: every track's sound and settings, loops, latched
+  notes, scale, delay, reverb, snapshots, and which session was loaded. It is written once nothing has sounded or
+  played for about 4 seconds and something has changed (SAVED shows for a moment), for a save stops the sound. It has
+  a place of its own: the 64 sessions are never written over by themselves, and if the memory is full it gives way to
+  what you save. HOME held while switching on: a new machine, as the official build always starts.
+
 ## dougjberman's fork: 76-D1 (on official build 76)
 
 Added (all off until set: as it comes, it plays as the official build does)

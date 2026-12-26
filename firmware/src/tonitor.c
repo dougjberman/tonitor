@@ -73,4 +73,5 @@ bootguard_t bootguard __attribute__((section(".noinit")));
 #include "sessions.c"
 #include "setup.c"
 #include "backup.c"
+#include "autosave.c"
 #include "main.c"
