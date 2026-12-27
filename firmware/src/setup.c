@@ -401,8 +401,13 @@ static void mcc_set(uint32_t t, uint32_t cc, uint32_t v)
         ui.dsend[t] = (int8_t)((v * 100u + 63u) / 127u);
     level_pan_apply(t);
     mcc_last[t][i] = (uint8_t)mcc_val(t, i);      /* (as it now reads: not sent back) */
-    if (t == ui.sel)
+    if (t == ui.sel) {
         ui.force = 1;
+        if (i >= 2u) {                           /* (the fork: its dial over the screen, as the FM-1's knob's) */
+            ui.dial = (uint8_t)(i < 6u ? DIAL_MAC + i - 2u : i == 6u ? DIAL_FLT : i == 7u ? DIAL_SEND : DIAL_DSEND);
+            ui.dial_until = fm1_ms + 1000u;
+        }
+    }
 }
 /* the MIDI in: by port, then by channel to the tracks (each its IN channel; AUTO's to the chosen one) */
 static void midi_take(void)

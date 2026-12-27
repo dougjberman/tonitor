@@ -305,6 +305,44 @@ static void fk_black(void)                       /* DEGREE: the black keys, the 
     FK(fk_n == n && fk_none(), "the black keys above them: nothing");
     fk_run(100);
 }
+static void fk_dial(const char *dir)             /* a controller's knob: its dial on the screen */
+{
+    uint32_t k, bad = 0;
+    char path[256];
+    mcfg.mac_cc = 1;
+    ui.edit = 0;
+    fm1_ms += 2000;
+    ui.force = 1;
+    ui_draw();
+    FK(ui.shown_page != 4, "no dial up");
+    for (k = 0; k < 4u; k++) {
+        CC(20 + k, 100);
+        fm1_ms += 50;
+        ui_draw();
+        bad += ui.shown_page != 4 || ui.dial != DIAL_MAC + k || dial_value() != ui.mac[0][ui.engine[0]][k] || dial_value() <= 0;
+        snprintf(path, sizeof path, "%s/fork-dial%u.ppm", dir, k + 1u);
+        ppm(path);
+    }
+    FK(!bad, "CC 20 .. 23, EDIT off: each macro's dial, its value");
+    CC(74, 20);
+    fm1_ms += 50;
+    ui_draw();
+    FK(ui.shown_page == 4 && ui.dial == DIAL_FLT, "CC 74: the filter's");
+    fm1_ms += 1100;
+    ui_draw();
+    FK(ui.shown_page != 4, "gone a second after the last turn");
+    mcfg.in_ch[3] = 5;
+    fk_send(0xB4, 20, 90);
+    ui_draw();
+    FK(ui.shown_page != 4 && ui.mac[3][ui.engine[3]][0] > 0, "a track not chosen: moved, not shown");
+    mcfg.in_ch[3] = 0;
+    for (k = 0; k < 4u; k++)
+        CC(20 + k, 64);
+    CC(74, 64);
+    FK(!ui.mac[0][ui.engine[0]][0], "the middle: the sound as it was drawn");
+    mcfg.mac_cc = 0;
+    fm1_ms += 2000;
+}
 static void fk_live(void)
 {
     uint32_t k;
@@ -728,6 +766,7 @@ static int cmd_fork(const char *dir)
     fk_notes();
     fk_black();
     fk_live();
+    fk_dial(dir);
     fk_clock(dir);
     fk_arp(dir);
     fk_run(3000);

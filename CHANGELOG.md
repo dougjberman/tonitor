@@ -1,5 +1,11 @@
 # Changelog
 
+## dougjberman's fork: 76-D3
+
+Added
+- A macro, the filter or a send moved over MIDI shows its dial on the screen (its name, its value), as when the FM-1's
+  own knob is turned: for the chosen track, with EDIT on or off.
+
 ## dougjberman's fork: 76-D2
 
 Added
