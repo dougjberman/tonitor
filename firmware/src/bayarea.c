@@ -496,7 +496,6 @@ static void ba_env_adsr(const ba_design_t *d, int32_t *a)
  * keeps its loudest moment under half of full scale */
 static void ba_measure_on(ba_design_t *d, ba_voice_t *probe)
 {
-    static int32_t win[2067u / 16u + 1u];
     int32_t out[CTL];
     uint32_t b, k, nwin = 0;
     int64_t acc = 0;

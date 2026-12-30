@@ -659,7 +659,6 @@ static const char *dr_mac_name(const dr_design_t *d, uint32_t j)
  * more than keeps its loudest moment under half of full scale (as rus_measure) */
 static void dr_measure_on(dr_design_t *d, dr_voice_t *probe)
 {
-    static int32_t win[2067u / 16u + 1u];
     int32_t out[CTL];
     uint32_t b, k, nwin = 0;
     int64_t acc = 0;

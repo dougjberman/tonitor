@@ -1,5 +1,15 @@
 # Changelog
 
+## dougjberman's fork: 76-D4
+
+Added
+- HOME pressed twice: back to the sound the track had before, the same to the last detail, with its macros, envelope
+  and modulation as they were. Again, and one further back: six on each track, for the engine it plays now. Sounds
+  replaced by SHIFT + HOME, SHIFT + PRESETS or a preset loaded count too. Not kept at power-off.
+
+Changed
+- HOME's new sound comes 0.3 s after the press (a second press may follow); any other button brings it at once.
+
 ## dougjberman's fork: 76-D3
 
 Added

@@ -765,10 +765,13 @@ static uint32_t cur_seed(uint32_t l)             /* (the seed of the sound layer
                                        : hv_buf[l][hv_pub[l]].seed;
 }
 /* a new sound for the layer chosen, of family kind (-1: any); msg said first (0: none, the family's name shows) */
+#include "back.c"                        /* (the fork: HOME twice, the sound before) */
 static void new_sound_of(int32_t kind, const char *msg)
 {
     uint32_t l = ui.sel;
+    back_t was;
     int ok;
+    back_get(l, &was);
     new_kind = kind;
     if (msg)
         say(msg, 900);
@@ -786,6 +789,7 @@ static void new_sound_of(int32_t kind, const char *msg)
     if (!ok)
         say("BUSY", 900);
     else {                                       /* a new sound: as drawn, no macros */
+        back_keep(l, &was);
         memset(ui.mac[l][ui.engine[l]], 0, NMAC);
         ui.env_on[l][ui.engine[l]] = 0;          /* (its own envelope too) */
         mac_apply(l);
@@ -875,6 +879,8 @@ static void ui_input(void)
     if (ui.vary_shown && loop[ui.sel].vary == ui.vary_shown - 1u)
         ui.vary_shown = 0;                       /* (VARY taken by the ISR: shown from the looper again) */
     (void)rel;
+    if (press & ~(1u << PANEL_BTN[B_HOME]))      /* (HOME waiting for its second press: another button, before it acts) */
+        home_step(0, 0, 1);
     for (l = 0; l < NLAYER; l++)
         if (btn_bit(press, LAYER_BTN[l]) && rx_page_up())
             rx_pad_hit(l);                       /* (the PLAY ALONG page: the track in or out; the guide stays) */
@@ -1146,8 +1152,8 @@ static void ui_input(void)
             ui.dial_until = fm1_ms + 1000u;
         }
     }
-    if (btn_bit(press, B_HOME))                  /* a new sound; with SHIFT, of the same family */
-        new_sound((int)((KEYS_DOWN >> KEY_SHIFT) & 1u));
+    home_step((int)btn_bit(press, B_HOME), (int)((KEYS_DOWN >> KEY_SHIFT) & 1u), 0);   /* a new sound; with SHIFT, of
+                                                  * the same family; twice: the one before (back.c) */
     if (ui.bl_page && bl.on[ui.sel] && btn_bit(press, B_REC)) {   /* BRICKLAYER's page: REC is its entry */
         if (sh) {                                /* SHIFT and REC: the last note out */
             if (bl.n[ui.sel])

@@ -129,6 +129,8 @@ static void midi_out_event(uint32_t pkt)
 #define MQ 64u
 static uint32_t midi_in_q[MQ];
 static volatile uint32_t mi_w, mi_r;
+static uint32_t host_home_wait;                        /* (the fork: HOME at once here; its own tests wait) */
+#define HOME_WAIT host_home_wait
 #define FM1_TICKS_PER_US 24u
 #define CLK_NOW() (fm1_ms * 24000u)                    /* (the fork: the clock timed by the tests' own time) */
 #include "clock.c"

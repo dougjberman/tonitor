@@ -5,6 +5,7 @@
 #
 # numbers and signs
 degree	D IH0 G R IY1
+earlier	ER1 L IY0 ER0
 follow	F AA1 L OW0
 macros	M AE1 K R OW0 Z
 snap	S N AE1 P

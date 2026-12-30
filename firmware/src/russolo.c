@@ -481,9 +481,11 @@ static const char *rus_mac_name(const rus_design_t *d, uint32_t j)
  * broke; at x1 nothing it makes can) */
 #define rus_probe (*(rus_t *)(void *)&an_probe)   /* (ANIMA's probe: never both at once) */
 typedef char rus_probe_fits[sizeof(rus_t) <= sizeof(an_voice_t) && _Alignof(rus_t) <= _Alignof(an_voice_t) ? 1 : -1];
+static int32_t meas_win[2067u / 16u + 1u];        /* (the fork: one for this and the next four engines' measures,
+                                                  * made one at a time by the main loop: 2 KB of RAM) */
+#define win meas_win
 static void rus_measure(rus_design_t *d)
 {
-    static int32_t win[2067u / 16u + 1u];
     int32_t out[CTL];
     uint32_t b, k, nwin = 0;
     int64_t acc = 0;

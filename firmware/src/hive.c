@@ -556,7 +556,6 @@ static void hv_env_adsr(const hv_design_t *d, int32_t *a)
 /* the design's level: C3 held 1.5 s, its envelope at full; as the other engines' measures */
 static void hv_measure_on(hv_design_t *d, hv_voice_t *probe)
 {
-    static int32_t win[2067u / 16u + 1u];
     int32_t out[CTL];
     uint32_t b, k, nwin = 0;
     int64_t acc = 0;

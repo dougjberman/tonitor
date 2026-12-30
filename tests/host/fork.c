@@ -660,6 +660,104 @@ static void fk_settings(const char *dir)
     lights_record(&c, sizeof c);
     FK(!mcfg.scale && !mcfg.clock && mcfg.auto_ch == 2u, "a value out of range: OFF");
 }
+static const void *fk_snd(uint32_t l, uint32_t *n)   /* the sound a track plays, as the audio reads it */
+{
+    switch (ui.engine[l]) {
+    case ENG_FM: return *n = sizeof(fm_patch_t), &fm_buf[l][fm_pub[l]];
+    case ENG_ANIMA: return *n = sizeof(an_design_t), &an_buf[l][an_pub[l]];
+    case ENG_CAL: return *n = sizeof(cal_design_t), &cal_buf[l][cal_pub[l]];
+    case ENG_RUS: return *n = sizeof(rus_design_t), &rus_buf[l][rus_pub[l]];
+    case ENG_DRUID: return *n = sizeof(dr_design_t), &dr_buf[l][dr_pub[l]];
+    case ENG_BAY: return *n = sizeof(ba_design_t), &ba_buf[l][ba_pub[l]];
+    case ENG_OB: return *n = sizeof(ob_design_t), &ob_buf[l][ob_pub[l]];
+    default: return *n = sizeof(hv_design_t), &hv_buf[l][hv_pub[l]];
+    }
+}
+static void fk_wait(uint32_t ms)
+{
+    for (; ms >= 10u; ms -= 10u) {
+        fm1_ms += 10;
+        ui_input();
+    }
+}
+static void fk_home2(void) { press_btn(B_HOME); fk_wait(120); press_btn(B_HOME); fk_wait(400); }
+static void fk_back(void)
+{
+    static uint8_t was[8][4096];
+    uint32_t e, k, n, bad = 0, deep = 0;
+    mod_t m;
+    host_home_wait = 300;
+    ui.sel = 0;
+    ui.edit = 0;
+    fk_wait(500);
+    for (e = 0; e < NENG; e++) {
+        snd_ready(0, e);
+        ui.engine[0] = (uint8_t)e;
+        mac_apply(0);
+        for (k = 0; k < 7u; k++) {                   /* seven new sounds, each remembered */
+            const void *p = fk_snd(0, &n);
+            memcpy(was[k], p, n);
+            press_btn(B_HOME);
+            fk_wait(400);
+            bad += !memcmp(was[k], fk_snd(0, &n), n);
+        }
+        for (k = 7; k-- > 1u;) {                     /* six back */
+            fk_home2();
+            deep += !memcmp(was[k], fk_snd(0, &n), n);
+        }
+        memcpy(was[7], fk_snd(0, &n), n);
+        fk_home2();
+        bad += memcmp(was[7], fk_snd(0, &n), n) != 0 || strcmp(ui.msg, "NO EARLIER");
+    }
+    FK(!bad, "each engine: HOME a new sound each time; no seventh step back");
+    FK(deep == 6u * NENG, "HOME twice, six times: each sound before, byte for byte");
+    snd_ready(0, ENG_FM);
+    ui.engine[0] = ENG_FM;
+    n = fm_buf[0][fm_pub[0]].seed;
+    press_btn(B_HOME);
+    fk_wait(250);
+    FK(fm_buf[0][fm_pub[0]].seed == n, "one press: 0.25 s later still the old sound");
+    fk_wait(100);
+    FK(fm_buf[0][fm_pub[0]].seed != n, "then the new one");
+    /* what was made of a sound comes back with it */
+    ui.mac[0][ENG_FM][2] = -33;
+    ui.env_on[0][ENG_FM] = 1;
+    ui.env[0][ENG_FM][1] = 44;
+    lay_mod[0].s[3].src = MSRC_WHEEL;
+    lay_mod[0].s[3].dst = MD_PAN;
+    lay_mod[0].s[3].amt = 21;
+    m = lay_mod[0];
+    n = fm_buf[0][fm_pub[0]].seed;
+    press_btn(B_HOME);
+    fk_wait(400);
+    FK(!ui.mac[0][ENG_FM][2] && !ui.env_on[0][ENG_FM], "the new one as drawn");
+    fk_home2();
+    FK(fm_buf[0][fm_pub[0]].seed == n && ui.mac[0][ENG_FM][2] == -33 && lay_mac[0][2] == -33 && ui.env_on[0][ENG_FM] &&
+       ui.env[0][ENG_FM][1] == 44 && !memcmp(&m, &lay_mod[0], sizeof m), "back: its macros, envelope and modulation too");
+    /* the track chosen while HOME waits: the new sound is the first track's */
+    n = fm_buf[0][fm_pub[0]].seed;
+    k = cur_seed(1);
+    press_btn(B_HOME);
+    press_btn(LAYER_BTN[1]);
+    fk_wait(500);
+    FK(fm_buf[0][fm_pub[0]].seed != n && cur_seed(1) == k && ui.sel == 1u, "HOME, then at once another track: the first's");
+    fk_home2();
+    FK(cur_seed(1) == k && !strcmp(ui.msg, "NO EARLIER"), "a track's history is its own");
+    ui.sel = 0;
+    fk_home2();
+    FK(fm_buf[0][fm_pub[0]].seed == n, "and the first track's still there");
+    /* a preset loaded */
+    n = fm_buf[0][fm_pub[0]].seed;
+    ses_scan(1);
+    FK(pre_save(0, ENG_FM, 1) == SES_OK, "(a preset)");
+    press_btn(B_HOME);
+    fk_wait(400);
+    k = fm_buf[0][fm_pub[0]].seed;
+    FK(pre_load(0, ENG_FM, 1) == SES_OK && fm_buf[0][fm_pub[0]].seed == n, "(loaded)");
+    fk_home2();
+    FK(fm_buf[0][fm_pub[0]].seed == k, "back from a preset to the sound it replaced");
+    host_home_wait = 0;
+}
 static void fk_auto_run(uint32_t ms, int quiet)      /* the main loop's pass, every 16 ms */
 {
     for (; ms >= 16u; ms -= 16u) {
@@ -773,6 +871,7 @@ static int cmd_fork(const char *dir)
     mcfg.scale = mcfg.clock = 0;
     fk_settings(dir);
     fk_autosave();
+    fk_back();
     printf("fork: %u checks, %u failed\n", fk_checks, fk_fail);
     return fk_fail != 0u;
 }

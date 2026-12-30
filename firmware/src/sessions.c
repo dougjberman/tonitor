@@ -813,9 +813,12 @@ static int pre_save(uint32_t l, uint32_t e, uint32_t slot)
 static int pre_load(uint32_t l, uint32_t e, uint32_t slot)
 {
     pre_rec_t r;
+    back_t was;
     ses_head_t h;
     if (!pre_get(e, slot, &r))
         return SES_FAIL;
+    if (ui.engine[l] == e)                             /* (HOME twice: back to the sound it replaces) */
+        back_get(l, &was);
     memset(&h, 0, sizeof h);
     h.format = SES_FORMAT;
     if (!sound_from_seed(l, e, r.seed, ses_c2_path(&h, r.word), ses_c2_gen(&h, r.word), ses_c2_level(&h, r.word), (int32_t)r.kind))
@@ -825,6 +828,8 @@ static int pre_load(uint32_t l, uint32_t e, uint32_t slot)
         for (j = 0; j < NMAC; j++)                     /* (a format-1 slot: none) */
             ui.mac[l][e][j] = (int8_t)clampi(r.mac[j], -MAC_MAX, MAC_MAX);
     }
+    if (ui.engine[l] == e)
+        back_keep(l, &was);
     ui.env_on[l][e] = 0;                               /* (a preset: its own envelope, as drawn) */
     mac_apply(l);
     mod_draw(l, e, r.kind, r.seed, ses_c2_path(&h, r.word));   /* (and the modulation drawn with it, as HOME's) */
