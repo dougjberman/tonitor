@@ -767,6 +767,19 @@ static uint32_t voice_pick(uint32_t l, int own)
     return best;
 }
 
+/* (the fork) RUSSOLO's notes told apart as CALIGULA's are, a loop's from a key's (bit 7): untold, a loop's note sounding
+ * as the track left RUSSOLO became a key's, and nothing ever let it go */
+#define RUS_N(note, loop) ((note) | ((loop) ? 0x80u : 0u))
+/* .. a release going on under the track's own envelope (the last note, already let go, still held): over, as the
+ * track goes to another engine, which would take the note for one held */
+static void org_undefer(uint32_t l)
+{
+    if (!org_defer[l])
+        return;
+    cal_note_off(&cal_rt[l], org_defer[l] - 1u, org_dsrc[l]);
+    rus_note_off(&rus_rt[l], RUS_N(org_defer[l] - 1u, org_dsrc[l] == 2u));
+    org_defer[l] = 0;
+}
 /* a note to CALIGULA, while the layer is (or is becoming) it; else to the voices */
 static int cal_note(uint32_t l, uint32_t note, int on, uint32_t src)
 {
@@ -780,12 +793,12 @@ static int cal_note(uint32_t l, uint32_t note, int on, uint32_t src)
             if (cal)
                 cal_note_on(&cal_rt[l], &cal_buf[l][cal_use[l]], note, src == SRC_LOOP ? 2u : 1u);
             else
-                rus_note_on(&rus_rt[l], &rus_buf[l][rus_use[l]], note);
+                rus_note_on(&rus_rt[l], &rus_buf[l][rus_use[l]], RUS_N(note, src == SRC_LOOP));
             if (org_defer[l]) {                   /* (the note kept through a release: let go now, under the new) */
                 if (cal)
                     cal_note_off(&cal_rt[l], org_defer[l] - 1u, org_dsrc[l]);
                 else
-                    rus_note_off(&rus_rt[l], org_defer[l] - 1u);
+                    rus_note_off(&rus_rt[l], RUS_N(org_defer[l] - 1u, org_dsrc[l] == 2u));
                 org_defer[l] = 0;
             }
             return 1;
@@ -804,9 +817,9 @@ static int cal_note(uint32_t l, uint32_t note, int on, uint32_t src)
         blk_new += eng_cost[lay[l].engine & 7u];  /* (the organism wakes: what it will cost, ahead) */
     if (lay[l].want_engine == ENG_RUS) {
         if (on)
-            rus_note_on(&rus_rt[l], &rus_buf[l][rus_use[l]], note);
+            rus_note_on(&rus_rt[l], &rus_buf[l][rus_use[l]], RUS_N(note, src == SRC_LOOP));
         else
-            rus_note_off(&rus_rt[l], note);
+            rus_note_off(&rus_rt[l], RUS_N(note, src == SRC_LOOP));
         return 1;
     }
     if (lay[l].want_engine != ENG_CAL)
@@ -874,6 +887,19 @@ static void note_off(uint32_t l, uint32_t note, uint32_t src)
     midi_note_out(l, note, 0, 0);
     if (src == SRC_LOOP)
         rx_lq_put(l, note, 0);
+    if (y->engine != y->want_engine) {            /* (the fork: between two engines the note may be with either, and the
+                                                   * change takes across what is still held) */
+        uint32_t c = cal_rt[l].nheld;
+        for (k = 0; k < NVOICE; k++)
+            if (vox[k].gate && vox_owner(&vox[k]) == l && vox[k].note == note && vox[k].src == src) {
+                vox[k].gate = 0;
+                return;
+            }
+        cal_note_off(&cal_rt[l], note, src == SRC_LOOP ? 2u : 1u);
+        if (c == cal_rt[l].nheld)
+            rus_note_off(&rus_rt[l], RUS_N(note, src == SRC_LOOP));
+        return;
+    }
     if (cal_note(l, note, 0, src))
         return;
     for (k = 0; k < NVOICE; k++) {
@@ -894,7 +920,9 @@ static void loop_notes_off(uint32_t l)
         memset(loop[l].trk[k].snd, 0, sizeof loop[l].trk[k].snd);
     cal_release(&cal_rt[l], 2u);
     if (lay[l].engine == ENG_RUS)
-        rus_release(&rus_rt[l]);                  /* (its notes are not told apart: all of them) */
+        for (k = rus_rt[l].nheld; k-- > 0u;)      /* (the fork: the keys' stay) */
+            if (rus_rt[l].note[k] & 0x80u)
+                rus_note_off(&rus_rt[l], rus_rt[l].note[k]);
     for (k = 0; k < NVOICE; k++)
         if (vox[k].gate && vox_owner(&vox[k]) == l && vox[k].src == SRC_LOOP)
             note_off(l, vox[k].note, SRC_LOOP);
@@ -967,11 +995,16 @@ static void change_apply(uint32_t l)
             ns[n++] = c->nsrc[j];
         }
         for (j = 0; j < rus_rt[l].nheld && n < 8u; j++) {
-            nn[n] = rus_rt[l].note[j];
-            ns[n++] = 1u;
+            nn[n] = rus_rt[l].note[j] & 127u;
+            ns[n++] = (uint8_t)(rus_rt[l].note[j] & 0x80u ? 2u : 1u);
         }
         cal_init(c, 0xC0u + l * 131u + lay_age);
         rus_init(&rus_rt[l], 0x7A5u + l * 131u + lay_age);
+        if (y->engine != y->want_engine && eng_organism(y->want_engine)) {   /* (the fork: the track's own envelope
+                                                   * over what is held, from its start; nothing held: off) */
+            org_est[l] = n && lay_env_on[l] ? AE_ATT : AE_OFF;
+            org_elv[l] = 0;
+        }
         y->engine = y->want_engine;
         fm_use[l] = fm_pub[l];
         an_use[l] = an_pub[l];
@@ -986,7 +1019,7 @@ static void change_apply(uint32_t l)
                 cal_note_on(c, &cal_buf[l][cal_use[l]], nn[j], ns[j]);
         else if (y->engine == ENG_RUS)
             for (j = 0; j < n; j++)
-                rus_note_on(&rus_rt[l], &rus_buf[l][rus_use[l]], nn[j]);
+                rus_note_on(&rus_rt[l], &rus_buf[l][rus_use[l]], RUS_N(nn[j], ns[j] == 2u));
         else
             for (j = 0; j < n; j++) {             /* (free voices only: none taken from the other layers) */
                 for (k = 0; k < NVOICE && (vox[k].sounding || vox[k].gate || vox[k].pend); k++)
@@ -1789,6 +1822,8 @@ static void events_take(void)        /* audio ISR, at a block start */
             note_off(e.layer, e.note, SRC_KEY);
             break;
         case EV_ENGINE:
+            if (e.val != y->want_engine)
+                org_undefer(e.layer);
             y->want_engine = (uint8_t)(e.val < NENG ? e.val : 0);
             break;
         case EV_STOP:
@@ -2230,7 +2265,7 @@ static void layer_voices(uint32_t l, lay_stage_t *ls)
                 cal_note_off(&cal_rt[l], org_defer[l] - 1u, org_dsrc[l]);
                 cal_rt[l].hush = 1;
             } else
-                rus_note_off(&rus_rt[l], org_defer[l] - 1u);
+                rus_note_off(&rus_rt[l], RUS_N(org_defer[l] - 1u, org_dsrc[l] == 2u));
             org_defer[l] = 0;
             org_est[l] = lay_env_on[l] ? AE_DONE : AE_OFF;   /* (its own release, silent: the envelope's is over) */
         }
@@ -2576,6 +2611,54 @@ static void shed(uint32_t late)
         shed_voice(1);
 }
 
+/* (the fork) more keys held than the chip has time for: shed() let a held note go only once the audio was late, and
+ * none younger than 1.5 s, so six or more keys on a heavy engine stuttered until then. Here the time owed is counted
+ * as it runs up -- eight blocks make a half buffer, so one dear block owes nothing that matters -- and before it can be
+ * late the oldest held note gives way (never one latched, nor the last one played), its fade 3 ms; one of a chord that
+ * has not sounded yet is simply not begun. What a loop holds is held too. Returns the notes let go */
+#define HELD_MAX (BLK_TICKS * 94u / 100u)
+static uint32_t held_owed;
+static uint32_t held_guard(uint32_t fresh)       /* (fresh: what has started since the last block) */
+{
+    uint32_t cores = audio_worker_online ? 2u : 1u, pred = blk_last + fresh / cores, k, n = 0;
+    for (k = 0; k < NVOICE; k++)
+        if (vox[k].sounding && vox[k].fade && !vox[k].pend)
+            pred -= pred < vox[k].cost / cores ? pred : vox[k].cost / cores;
+    for (k = 0; k < NLAYER; k++)
+        if (lay[k].engine == ENG_CAL && cal_rt[k].hush)
+            pred -= pred < org_cost[k] / cores ? pred : org_cost[k] / cores;
+    if (pred <= HELD_MAX) {
+        held_owed -= held_owed < HELD_MAX - pred ? held_owed : HELD_MAX - pred;
+        return 0;
+    }
+    held_owed += pred - HELD_MAX < BLK_TICKS / 4u ? pred - HELD_MAX : BLK_TICKS / 4u;   /* (by steps: the block after a
+                                                  * fade ends still reads as dear as with it) */
+    if (!fresh && held_owed < BLK_TICKS / 2u)     /* (a note just struck that does not fit: at once) */
+        return 0;
+    while (pred > HELD_MAX) {
+        uint32_t ok = NVOICE, c;
+        for (k = 0; k < NVOICE; k++) {
+            const voice_t *v = &vox[k];
+            if (v->sounding && v->gate && !v->fade && !v->pend && !v->latched && v->age != lay_age &&
+                (ok == NVOICE || v->age < vox[ok].age))
+                ok = k;
+        }
+        if (ok == NVOICE)
+            break;
+        if (vox[ok].born == blk_clock) {          /* (not heard yet) */
+            c = eng_cost[lay[vox[ok].layer].engine & 7u] / cores;
+            voice_silence(ok);
+        } else {
+            c = vox[ok].cost / cores;
+            vox[ok].fade = vox[ok].fade_n = 4u;
+        }
+        pred -= pred < c ? pred : c;
+        n++;
+    }
+    held_owed = 0;
+    return n;
+}
+
 /* ahead of the block: what it will take (the last one, and what has started since) over the budget -- the oldest
  * release tails let go quickly (then CALIGULA's ring-out) until it fits. A held note is never let go here (the
  * overload guard does that, when the audio is late after all) */
@@ -2635,7 +2718,11 @@ static void mix_block(int32_t *out)
     midi_main_drain();                            /* (the main loop's MIDI out: the CCs) */
     events_take();
     loops_run();
-    budget_guard();
+    {
+        uint32_t fresh = blk_new;                 /* (the fork: the tails first, then what is held) */
+        budget_guard();
+        held_guard(fresh);
+    }
     if (shed_req) {                               /* overload: something already heard goes */
         shed(shed_req > 1u);
         shed_req = 0;

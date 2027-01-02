@@ -33,6 +33,8 @@ static void uart_midi_init(void)                   /* (before TIMER5 starts: POR
 
 static void um_put(uint32_t pkt)                   /* (a channel message: the MIDI ring, cable 1) */
 {
+    if ((pkt & 15u) == 0xBu && (pkt >> 16 & 0x7Fu) < 64u && mi_w - mi_r >= MQ - 24u)
+        return;                                    /* (the fork: nearly full, a knob's turns give way to the notes) */
     if (mi_w - mi_r < MQ) {
         midi_in_q[mi_w % MQ] = pkt | 0x10u;
         RING_PUBLISH();

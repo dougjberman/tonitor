@@ -159,7 +159,7 @@ static void rus_note_on(rus_t *c, const rus_design_t *d, uint32_t note)
         c->nheld--;
     }
     c->note[c->nheld++] = (uint8_t)note;
-    c->base = (int32_t)note * 16;
+    c->base = (int32_t)(note & 127u) * 16;                /* (the fork: bit 7, a loop's note: layers.c) */
     c->live = 1;
     if (fresh)
         c->trig = 1;                                      /* (the tones: a key fires one at once) */
@@ -178,7 +178,7 @@ static void rus_note_off(rus_t *c, uint32_t note)
                 c->note[k] = c->note[k + 1u];
             c->nheld--;
             if (c->nheld)
-                c->base = (int32_t)c->note[c->nheld - 1u] * 16;
+                c->base = (int32_t)(c->note[c->nheld - 1u] & 127u) * 16;
             return;
         }
 }

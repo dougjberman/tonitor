@@ -1,5 +1,16 @@
 # Changelog
 
+## dougjberman's fork: 77-D1 (on official build 77)
+
+Fixed
+- Notes left sounding after a change of instrument: a loop's note taken through RUSSOLO became a key's, which nothing
+  let go; a note in its release under the track's own envelope (CALIGULA, RUSSOLO) was taken for one held; a key let go
+  in the 9 ms of the change itself was missed.
+- Six or more keys held on a heavy engine stuttered: no held note younger than 1.5 s ever gave way. Now, before the
+  audio can be late, the oldest held note does (never one latched, nor the last one played).
+- RUSSOLO: stopping the loops no longer lets go of the keys held.
+- MIDI over the TRS jack: a knob's turns cannot crowd out a note.
+
 ## dougjberman's fork: 76-D4
 
 Added

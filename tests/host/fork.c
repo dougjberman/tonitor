@@ -758,6 +758,192 @@ static void fk_back(void)
     FK(fm_buf[0][fm_pub[0]].seed == k, "back from a preset to the sound it replaced");
     host_home_wait = 0;
 }
+/* stuck notes: the audio's own half run too (events, voices, loops). What holds a note when no key is down */
+static uint32_t fk_rng = 1;
+static uint32_t fk_rnd(uint32_t n) { fk_rng = fk_rng * 1664525u + 1013904223u; return (fk_rng >> 9) % n; }
+static void fk_play(uint32_t blocks)                 /* the audio, the main loop every 4 blocks (3 ms) */
+{
+    static int32_t out[CTL * 2u];
+    uint32_t i;
+    for (i = 0; i < blocks; i++) {
+        mix_block(out);
+        if (i % 4u == 3u) {
+            fm1_ms += 3;
+            ui_input();
+        }
+    }
+}
+static void fk_turn(int32_t d) { host_enc[PANEL_ENC[EN_PRESET]] = d; ui_input(); }
+static uint32_t fk_stuck_n(uint32_t src)             /* notes held: 1 by keys, 2 by loops, 3 by either */
+{
+    uint32_t k, l, j, n = 0;
+    for (k = 0; k < NVOICE; k++)
+        n += vox[k].gate && (src & (vox[k].src == SRC_LOOP ? 2u : 1u));
+    for (l = 0; l < NLAYER; l++) {
+        for (j = 0; j < cal_rt[l].nheld; j++)
+            n += (cal_rt[l].nsrc[j] & src) != 0u;
+        for (j = 0; j < rus_rt[l].nheld; j++)
+            n += src == 3u || (src & (rus_rt[l].note[j] & 0x80u ? 2u : 1u));
+    }
+    return n;
+}
+static void fk_send1(uint32_t st, uint32_t d1, uint32_t d2) { um_byte(st); um_byte(d1); um_byte(d2); }
+static void fk_fresh(void)
+{
+    uint32_t l;
+    memset(loop, 0, sizeof loop);
+    layers_init();
+    ui_init();
+    sounds_init();
+    for (l = 0; l < NLAYER; l++)
+        mcfg.in_ch[l] = 0;
+    mcfg.auto_ch = 2;
+    mcfg.scale = MSC_OFF;
+    host_home_wait = 0;
+    ui.sel = 0;
+}
+static void fk_stuck(void)
+{
+    uint32_t e, d, t, bad = 0, r, i, k, held[4], nh;
+    /* a loop's note sounding while PRESETS goes through the engines, then the loop stopped */
+    for (e = 0; e + 1u < NENG; e++)
+        for (d = 0; d < 2u; d++) {
+            fk_fresh();
+            ui.engine[0] = (uint8_t)(d ? NENG - 1u : 0u);
+            ev_post(EV_ENGINE, 0, 0, ui.engine[0]);
+            fk_play(40);
+            press_btn(B_REC);
+            fk_send1(0x91, 60, 100);
+            fk_play(400);
+            press_btn(B_REC);                        /* (a drone: tied over its end) */
+            fk_send1(0x81, 60, 0);
+            fk_play(40);
+            for (i = 0; i <= e; i++) {
+                fk_turn(d ? -1 : 1);
+                fk_play(60);
+            }
+            press_btn(B_PLAY);
+            fk_play(400);
+            bad += loop[0].play || fk_stuck_n(3) != 0u;
+        }
+    FK(!bad, "a loop's note, the instrument changed, the loop stopped: nothing left sounding");
+    /* a key let go at any moment of the change, with and without the track's own envelope */
+    for (bad = 0, e = 0; e < NENG; e++)
+        for (d = 0; d < 2u; d++)
+            for (t = 0; t < 32u; t++) {
+                fk_fresh();
+                ui.engine[0] = (uint8_t)e;
+                ev_post(EV_ENGINE, 0, 0, e);
+                fk_play(20);
+                if (t & 1u) {
+                    ui.env_on[0][0] = 1;
+                    for (i = 0; i < NENG; i++)
+                        ui.env_on[0][i] = 1;
+                    mac_apply(0);
+                }
+                fk_send1(0x91, 60, 100);
+                fk_play(60);
+                if (t & 2u) {                        /* (let go just before, or just after) */
+                    fk_send1(0x81, 60, 0);
+                    ui_input();
+                    fk_play(1u + t / 4u * 3u);
+                    fk_turn(d ? -1 : 1);
+                } else {
+                    fk_turn(d ? -1 : 1);
+                    fk_play(1u + t / 4u * 3u);
+                    fk_send1(0x81, 60, 0);
+                    ui_input();
+                }
+                fk_play(200);
+                bad += fk_stuck_n(3) != 0u;
+            }
+    FK(!bad, "a key let go around a change of instrument: nothing left sounding");
+    if (bad)
+        printf("  (%u of %u)\n", bad, NENG * 64u);
+    /* all of it at random: notes, tracks, instruments, HOME, loops */
+    for (bad = 0, r = 0; r < 60u; r++) {
+        fk_fresh();
+        fk_rng = r * 7919u + 5u;
+        nh = 0;
+        for (i = 0; i < 120u; i++) {
+            k = fk_rnd(12);
+            if (k < 4u && nh < 4u) {
+                held[nh] = 48u + fk_rnd(24);
+                for (t = 0; t < nh && held[t] != held[nh]; t++)
+                    ;
+                if (t == nh)
+                    fk_send1(0x91, held[nh++], 100);
+            } else if (k < 7u && nh) {
+                t = fk_rnd(nh);
+                fk_send1(0x81, held[t], 0);
+                held[t] = held[--nh];
+            } else if (k == 7u)
+                press_btn(LAYER_BTN[fk_rnd(NLAYER)]);
+            else if (k == 8u || k == 9u)
+                fk_turn(fk_rnd(2) ? 1 : -1);
+            else if (k == 10u)
+                press_btn(fk_rnd(2) ? B_HOME : B_REC);
+            else if (fk_rnd(2))
+                press_btn(B_PLAY);
+            else {
+                ui.env_on[ui.sel][ui.engine[ui.sel]] ^= 1u;
+                mac_apply(ui.sel);
+            }
+            fk_play(fk_rnd(40));
+        }
+        while (nh)
+            fk_send1(0x81, held[--nh], 0);
+        fk_play(300);
+        k = fk_stuck_n(1) != 0u;
+        ev_post(EV_LOOPS, 0, 0, 0);
+        fk_play(300);
+        bad += k || fk_stuck_n(3) != 0u;
+    }
+    FK(!bad, "sixty rounds of playing at random: every key up, every loop stopped, silence");
+    if (bad)
+        printf("  (%u of 60)\n", bad);
+}
+/* more keys than the chip has time for (a cost model: a block's time 1000, a HIVE voice 210): the audio never late */
+static uint32_t fk_load(uint32_t keys, uint32_t gap, uint32_t cost, uint32_t *left)
+{
+    static int32_t out[CTL * 2u];
+    uint32_t b, j, k, late = 0;
+    fk_fresh();
+    for (k = 0; k < 8u; k++)
+        host_cost_model[k] = cost;
+    ui.engine[0] = ENG_HIVE;
+    ev_post(EV_ENGINE, 0, 0, ENG_HIVE);
+    for (b = 0, k = 0; b < 300u; b++) {
+        uint32_t all = 0;
+        if (b >= 5u)
+            for (; k < keys && (b - 5u) >= k * gap; k++)
+                note_press(0, 48u + k * 3u);
+        for (j = 0; j < 8u; j++) {
+            mix_block(out);
+            all += blk_last;
+        }
+        late += all > 8u * BLK_TICKS;
+    }
+    for (*left = 0, k = 0; k < NVOICE; k++)
+        *left += vox[k].sounding && vox[k].gate && !vox[k].fade;
+    memset(host_cost_model, 0, sizeof host_cost_model);
+    return late;
+}
+static void fk_many(void)
+{
+    uint32_t left, late;
+    late = fk_load(4, 10, 210, &left);
+    FK(!late && left == 4u, "four heavy notes: all kept");
+    late = fk_load(8, 10, 210, &left);
+    FK(!late && left == 4u, "eight, one after the other: never late, the newest four held");
+    if (late || left != 4u) printf("  late %u left %u\n", late, left);
+    late = fk_load(10, 0, 210, &left);
+    FK(late <= 1u && left == 4u, "ten at once, their cost not known yet: late once at most, four kept");
+    if (late > 1u || left != 4u) printf("  late %u left %u\n", late, left);
+    late = fk_load(12, 3, 70, &left);
+    FK(!late && left == 12u, "twelve light ones: all kept");
+    if (late || left != 12u) printf("  late %u left %u\n", late, left);
+}
 static void fk_auto_run(uint32_t ms, int quiet)      /* the main loop's pass, every 16 ms */
 {
     for (; ms >= 16u; ms -= 16u) {
@@ -872,6 +1058,8 @@ static int cmd_fork(const char *dir)
     fk_settings(dir);
     fk_autosave();
     fk_back();
+    fk_stuck();
+    fk_many();
     printf("fork: %u checks, %u failed\n", fk_checks, fk_fail);
     return fk_fail != 0u;
 }
