@@ -54,7 +54,7 @@ static struct {
     volatile uint8_t ext, beat;                  /* a clock followed; a Start has said where beat one is */
     volatile uint8_t started;                    /* Starts taken */
     uint8_t fa, fc, bpm;                         /* (seen) */
-} gr = {.g = 0x2000000u, .org = 0x2000000u, .bpm = 0xFF};
+} gr = {.g = 32000000u, .org = 32000000u, .bpm = 0xFF};
 static uint32_t gr_u(uint32_t g) { return g / 8u * 3u + (g % 8u) * 3u / 8u; }   /* g in CLK_U's units */
 
 static void clk_rt(uint32_t st, uint32_t port)   /* (the ISR) */
