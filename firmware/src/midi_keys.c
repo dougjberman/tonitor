@@ -173,12 +173,69 @@ static void clk_show(void)
         say(m, 1500);
     }
 }
+/* .. with GRID on: BRICKLAYER and the ARPEGGIO on the transport (grid.c), which has taken the clock's Starts already */
+static void gr_poll(uint32_t there)
+{
+    uint32_t l;
+    if (!ck.live) {
+        ck.live = 1;
+        ck.use = ck.told = 0;
+        ck.show = 1;
+    }
+    ck.beat = 1;
+    ck.org = gr_u(gr.org);
+    if (gr.ext && !ck.told && clk.wn >= CLK_W) {
+        ck.told = 1;
+        ck.show = 3;
+    }
+    if (!rx.on || rx.mode != RXM_ARP)
+        ck.use &= 0x7Fu;
+    if (ck.fa != gr.started) {
+        ck.fa = gr.started;
+        for (l = 0; l < NLAYER && mcfg.start; l++)
+            if (bl.on[l] && bl.n[l]) {
+                bl_set_run(l, 1);
+                bl.due[l] = gr_u(gr.sg);
+            }
+    }
+    if (mcfg.start && there && ck.went_on != clk.went_on)
+        for (l = 0; l < NLAYER; l++)
+            if (bl.on[l] && bl.n[l] && !bl.run[l]) {
+                bl.run[l] = bl.ck[l] = 1;
+                bl.due[l] = clk_first(bl_step_u(l), 0);
+            }
+    if (mcfg.start && ck.fc != clk.fc)
+        for (l = 0; l < NLAYER; l++)
+            if (bl.run[l])
+                bl_set_run(l, 0);
+    ck.fc = clk.fc;
+    ck.started = clk.started;
+    ck.went_on = clk.went_on;
+}
 /* each pass, before the sequencers' steps: the clock there or lost, said; a Start, a Continue, a Stop. START ON: they
  * are BRICKLAYER's PLAY, on every track it is on. OFF: a Start still says where the beat is, if nothing plays yet */
 static void clk_poll(void)
 {
+    static uint8_t ext;                          /* (GRID on: a clock guides it) */
     uint32_t l, there = clk_there(), live = there && mcfg.clock;
     clk.off = (uint8_t)((mcfg.usb_in ? 0u : CLK_USB) | (mcfg.trs_in ? 0u : CLK_TRS));
+    if (gr.on != mcfg.grid) {                    /* GRID on or off: the sequencers' clock another */
+        gr.on = mcfg.grid;
+        ck.live = (uint8_t)!(gr.on || live);     /* (seen as a change, below) */
+        ck.fa = (uint8_t)(gr.on ? gr.started : clk.started);
+    }
+    if (gr.on) {
+        if (ext && !gr.ext && mcfg.clock) {      /* (lost: its tempo is TEMPO's now) */
+            mcfg.bpm = (uint8_t)(clampi((int32_t)clk_bpm(), 40, 240) - 40);
+            ck.show = 2;
+        }
+        if (ext != gr.ext)
+            ck.told = 0;
+        ext = gr.ext;
+        gr_poll(live);
+        return;
+    }
+    ext = 0;
     if (live != ck.live) {
         ck.live = (uint8_t)live;
         ck.beat = ck.use = ck.told = 0;

@@ -354,9 +354,10 @@ static void ses_emit(void)
         y.send = ui.send[l];
         y.flt = ui.flt[l];
         y.gr = ui.gr[l];
-        y.loop_state = (uint8_t)((lp->play ? 1 : 0) | lp->dmode << 1 | lp->rate << 3 | lp->vary << 5);   /* the loops kept (one still
+        y.loop_state = (uint8_t)((lp->play ? 1 : 0) | lp->dmode << 1 | lp->rate << 3 | lp->vary << 5 | lp->grid << 6);   /* the loops kept (one still
                                                          * recording is not); format 12: their direction and speed */
-        y.loop_len = nt | (uint32_t)(uint8_t)ui.cr[l] << 8 | (uint32_t)ui.path[l] << 16;   /* (the crush, the path in
+        y.loop_len = nt | (uint32_t)(uint8_t)ui.cr[l] << 8 | (uint32_t)ui.path[l] << 16 |
+                     (gr.on || lp->grid ? mcfg.bpm + 1u : 0u) << 24;   /* (the fork: GRID's tempo + 1, above; the crush, the path in
                                                                                              * the spare bits) */
         {   /* (and, should the sound kept in full have to be drawn again: its generation and path) */
             uint32_t g = y.engine == ENG_FM ? fm_buf[l][fm_pub[l]].gen : y.engine == ENG_ANIMA ? an_buf[l][an_pub[l]].gen
@@ -965,7 +966,7 @@ static struct {
     int8_t lrate, lharm, lunst, lw[BL_MAX], lo[BL_MAX];
     uint8_t ldir, lspd;
     uint8_t chord_on, chord_form;
-    uint8_t dmode, rate, vary;
+    uint8_t dmode, rate, vary, grid;
     int8_t env[NENG][4];
     uint8_t env_on[NENG];
     uint32_t gseed;
@@ -1022,6 +1023,7 @@ static void clip_copy(uint32_t l)
     clip.dmode = loop[l].dmode;
     clip.rate = loop[l].rate;
     clip.vary = loop[l].vary;
+    clip.grid = loop[l].grid;
     clip.gseed = gran[l].seed;
     memcpy(clip.mac, ui.mac[l], sizeof clip.mac);
     memcpy(clip.env, ui.env[l], sizeof clip.env);
@@ -1155,6 +1157,7 @@ static void clip_paste(uint32_t l)
         lp->dmode = clip.dmode;
         lp->rate = clip.rate;
         lp->vary = clip.vary;
+        lp->grid = clip.grid;
         lp->nheld = 0;
         RING_PUBLISH();
         lp->ntrk = (uint8_t)nt;
@@ -1444,6 +1447,9 @@ static int ses_load(uint32_t i)
             } else {
                 ui.cr[l] = (int8_t)clampi((int8_t)(y.loop_len >> 8), -FLT_MAX, FLT_MAX);
                 ui.path[l] = (uint8_t)((y.loop_len >> 16 & 0xFFu) < PATH_N ? y.loop_len >> 16 & 0xFFu : PATH_OPEN);
+                lp->grid = (uint8_t)(h.format >= 12u ? y.loop_state >> 6 & 1u : 0u);   /* (the fork: GRID, its tempo) */
+                if (lp->grid && y.loop_len >> 24 && y.loop_len >> 24 <= 201u)
+                    mcfg.bpm = (uint8_t)((y.loop_len >> 24) - 1u);
                 y.loop_len &= 0xFFu;
                 nt = y.loop_len > LOOP_TRK ? LOOP_TRK : y.loop_len;
                 play = h.format >= 12u ? y.loop_state & 1u : y.loop_state;

@@ -31,7 +31,7 @@
 #define SET_NUM (PRE_NUM + 2u)                   /* (the record's number: after the presets' two) */
 #define SET_FORMAT 1u
 #define SET_LEN (32u + sizeof(midi_cfg_t))
-enum { SK_ONOFF, SK_CHAN, SK_USBA, SK_RATE, SK_LITE, SK_SCALE, SK_MCC };   /* (a value: ON / OFF; OFF, 1 .. 16; STEREO / TRACKS; 1 .. 5;
+enum { SK_ONOFF, SK_CHAN, SK_USBA, SK_RATE, SK_LITE, SK_SCALE, SK_MCC, SK_BPM, SK_BAR, SK_SNAP, SK_CLICK };   /* (a value: ON / OFF; OFF, 1 .. 16; STEREO / TRACKS; 1 .. 5;
                                                           * OFF / LO / HI) */
 typedef struct { const char *name; uint8_t off, kind; } set_row_t;
 #define SR(n, f, k) {n, (uint8_t)__builtin_offsetof(midi_cfg_t, f), k}
@@ -47,21 +47,25 @@ static const set_row_t SET_RCV[] = {SR("NOTES", rcv_note, SK_ONOFF), SR("CC", rc
 static const set_row_t SET_SND[] = {SR("NOTES", send_note, SK_ONOFF), SR("CC", send_cc, SK_ONOFF)};
 static const set_row_t SET_PORT[] = {SR("USB IN", usb_in, SK_ONOFF), SR("TRS IN", trs_in, SK_ONOFF)};
 static const set_row_t SET_CLK[] = {SR("FOLLOW", clock, SK_ONOFF), SR("START", start, SK_ONOFF)};
+static const set_row_t SET_GRD[] = {SR("GRID", grid, SK_ONOFF), SR("TEMPO", bpm, SK_BPM), SR("BEATS", bar, SK_BAR),
+                                    SR("SNAP", snap, SK_SNAP), SR("CLICK", click, SK_CLICK)};
 static const set_row_t SET_AUD[] = {SR("USB", usb_aud, SK_USBA)};
 static const set_row_t SET_GEN[] = {SR("SCREEN READER", reader, SK_ONOFF), SR("SPEECH RATE", rate, SK_RATE),
                                     SR("KEY LIGHTS", lights, SK_LITE)};
 typedef struct { const char *name; const set_row_t *rows; uint8_t n; } set_part_t;
-#define SET_NPART 8u             /* (all of them: MIDI's six, then AUDIO's one, SETTINGS' one) */
+#define SET_NPART 9u             /* (all of them: MIDI's seven, then AUDIO's one, SETTINGS' one) */
 static const set_part_t SET_PART[SET_NPART] = {
     {"IN CHAN", SET_IN, NELEM(SET_IN)}, {"OUT CHAN", SET_OUT, NELEM(SET_OUT)}, {"RECEIVE", SET_RCV, NELEM(SET_RCV)},
     {"SEND", SET_SND, NELEM(SET_SND)}, {"PORTS", SET_PORT, NELEM(SET_PORT)}, {"CLOCK", SET_CLK, NELEM(SET_CLK)},
+    {"GRID", SET_GRD, NELEM(SET_GRD)},
     {"AUDIO", SET_AUD, NELEM(SET_AUD)},
     {"SETTINGS", SET_GEN, NELEM(SET_GEN)}};
 /* the sections: a name, their parts (first, how many) -- one part: opened on its rows */
-static const struct { const char *name; uint8_t p0, np; } SET_SECTION[3] = {{"MIDI", 0, 6}, {"AUDIO", 6, 1},
-                                                                            {"SETTINGS", 7, 1}};
+static const struct { const char *name; uint8_t p0, np; } SET_SECTION[3] = {{"MIDI", 0, 7}, {"AUDIO", 7, 1},
+                                                                            {"SETTINGS", 8, 1}};
 #define C_SET RGB(150, 200, 255)
-static int32_t set_hi(const set_row_t *r) { return r->kind == SK_CHAN ? 16 : r->kind == SK_RATE ? 4 : r->kind == SK_LITE || r->kind == SK_SCALE ? 2 : 1; }
+static int32_t set_hi(const set_row_t *r) { return r->kind == SK_CHAN ? 16 : r->kind == SK_RATE ? 4 : r->kind == SK_LITE || r->kind == SK_SCALE || r->kind == SK_CLICK ? 2 :
+                                                    r->kind == SK_BPM ? 200 : r->kind == SK_BAR ? 5 : r->kind == SK_SNAP ? 3 : 1; }
 
 static struct {
     uint8_t lvl;                 /* 0 the sections, 1 a section's parts, 2 a part's rows */
@@ -105,7 +109,7 @@ static void setup_load(void)                     /* (the start, a restore: the s
     ses_flash_read(SES_LO + ses.sect[at] * SES_SECT, &h, sizeof h);
     if (h.format != SET_FORMAT || (h.len != SET_LEN && h.len != 32u + MIDI_CFG_OLD && h.len != 32u + MIDI_CFG_AUD &&
                                  h.len != 32u + MIDI_CFG_RDR && h.len != 32u + MIDI_CFG_RTE &&
-                                 h.len != 32u + MIDI_CFG_LIT))
+                                 h.len != 32u + MIDI_CFG_LIT && h.len != 32u + MIDI_CFG_GRD))
         return;
     c = D;                                       /* (a record from before USB AUDIO or SETTINGS: those at their default) */
     ses_flash_read(SES_LO + ses.sect[at] * SES_SECT + 32u, &c, h.len - 32u);
@@ -135,6 +139,14 @@ static void set_text(const set_row_t *r, int32_t v, char *b)
         str_cpy(b, !v ? "OFF" : v == 1 ? "LO" : "HI", 4);
     else if (r->kind == SK_SCALE && v)
         str_cpy(b, v == 1 ? "SNAP" : "DEGREE", 8);
+    else if (r->kind == SK_BPM)
+        fmt_int(b, v + 40);
+    else if (r->kind == SK_BAR)
+        fmt_int(b, v + 2);
+    else if (r->kind == SK_SNAP && v)
+        str_cpy(b, v == 1 ? "1/8" : v == 2 ? "1/8T" : "1/16", 8);
+    else if (r->kind == SK_CLICK && v)
+        str_cpy(b, v == 1 ? "REC" : "ON", 4);
     else if (r->kind == SK_MCC)
         str_cpy(b, v ? "20-23" : "16-19", 8);
     else if (!v)

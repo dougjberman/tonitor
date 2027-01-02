@@ -228,7 +228,7 @@ static int snap_capture(snap_t *s, int intern)
         t->engine = ui.engine[l];
         t->path = ui.path[l];
         t->chord = (uint8_t)(ui.chord_on[l] << 7 | ui.chord_form[l]);
-        t->loop = (uint8_t)((lp->play ? 1u : 0u) | lp->dmode << 1 | lp->rate << 3 | lp->vary << 5);
+        t->loop = (uint8_t)((lp->play ? 1u : 0u) | lp->dmode << 1 | lp->rate << 3 | lp->vary << 5 | lp->grid << 6);   /* (the fork: 6, GRID) */
         t->mute = lp->mute;
         t->gseed = gran[l].seed;
         t->mod = lay_mod[l];
@@ -475,6 +475,7 @@ static void snap_loops(uint32_t l, const snap_trk_t *t)
     lts.ntrk = t->ntrk;
     lts.play = (uint8_t)(t->loop & 1u);
     lts.mute = t->mute;
+    lts.grid = (uint8_t)(t->loop >> 6 & 1u);
     for (k = 0; k < t->ntrk; k++) {
         lts.t[k] = take_tab[l][t->take[k]];
         lts.ph[k] = t->ph[k];

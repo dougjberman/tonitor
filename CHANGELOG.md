@@ -1,5 +1,20 @@
 # Changelog
 
+## dougjberman's fork: 77-D2
+
+Added
+- GRID, a tempo for the loopers: GLOBAL SETUP > MIDI > GRID. Off, as it comes, they are free as ever. On, a track's
+  loops (from its first one on) are whole bars that begin on a bar, and every such track, BRICKLAYER and the ARPEGGIO
+  play-along share one beat. REC a little early or late comes out as the nearest whole bar.
+  TEMPO is 40 to 240, or hold PLAY and turn PRESETS: loops already recorded follow it, and a session keeps it. BEATS in a
+  bar, 2 to 7. SNAP moves each note recorded to the nearest 1/8, 1/8T or 1/16; OFF, as played. CLICK: REC, while a loop
+  is armed or records; ON, always; OFF (the speaker and the headphones, not USB audio). With no click and nothing
+  playing, the first note played is beat one. REC blinks on the beat while armed; PLAY dips on it while loops play.
+- The loops follow an incoming MIDI clock: GRID on, CLOCK > FOLLOW on. With CLOCK > START on, a Start brings every loop on
+  the grid in from beat one and a Stop stops them. The clock lost, they go on at its last tempo.
+- On the grid HALF and DOUBLE SPEED stay on the beat (not changed while recording); VARY varies the notes, not the pace;
+  RANDOM jumps as it likes.
+
 ## dougjberman's fork: 77-D1 (on official build 77)
 
 Fixed

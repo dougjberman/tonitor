@@ -240,6 +240,7 @@ typedef struct {
     uint32_t tl;                 /* the time line: blocks of loop time since the first loop's start, while they play */
     uint8_t dmode, rate;         /* LD_*, LS_* (the 4th .. 8th black keys) */
     uint8_t vary;                /* SHIFT + REC: each note it plays at a level and for a length drawn at random */
+    uint8_t grid;                /* (the fork) its loop time is the beat's units, not blocks (grid.c) */
     uint32_t rnd;                /* RANDOM's draws */
     uint32_t nev;                /* events used, every loop's */
     loop_trk_t trk[LOOP_TRK];
@@ -307,6 +308,16 @@ static void trk_place(const looper_t *p, loop_trk_t *t)
     uint32_t at;
     int32_t j;
     trk_start(p, t);
+    if (p->grid) {                                /* (round always, before its place too: none waits) */
+        if (p->dmode == LD_RAND || t->len < 2u)
+            return;
+        at = t->off > p->tl ? (t->len - (t->off - p->tl) % t->len) % t->len : (p->tl - t->off) % t->len;
+        if (t->dir > 0 && at < GR_Q / 12u) {      /* (only just begun, 40 ms: its first notes now) */
+            t->pos = (int32_t)at;
+            return;
+        }
+        goto place;
+    }
     if (t->off > p->tl) {
         t->wait = t->off - p->tl;
         return;
@@ -314,6 +325,7 @@ static void trk_place(const looper_t *p, loop_trk_t *t)
     if (p->dmode == LD_RAND || t->len < 2u)
         return;
     at = (p->tl - t->off) % t->len;
+place:
     if (t->dir > 0) {
         t->pos = (int32_t)at;
         for (j = 0; j < (int32_t)t->n && (int32_t)LE_T(ev[j]) < t->pos; j++)
@@ -629,7 +641,7 @@ static int32_t layer_level(layer_t *y, dist_t *d, int32_t *buf, int32_t want, in
 /* --------------------------------------------------------- events --- */
 enum { EV_ON, EV_OFF, EV_ENGINE, EV_STOP, EV_LOOP_REC, EV_LOOP_PLAY, EV_LOOP_CLEAR, EV_LOOP_SET, EV_LOOPS, EV_LOOP_TRK, EV_LOOP_XP, EV_LOOP_MODE, EV_MIDI_OFF,
        EV_LATCH,                 /* (a key's note latched: its voice is never let go by the overload guard) */
-       EV_LOOP_EMPTY, EV_LOOP_PACK, EV_LOOP_TAKES };   /* (the snapshots': snaps.c) */
+       EV_LOOP_EMPTY, EV_LOOP_PACK, EV_LOOP_TAKES, EV_GRID };   /* (the snapshots': snaps.c) */
 typedef struct { uint8_t type, layer, note, val; } ev_t;
 #define EV_UNHEARD 0x80u         /* (EV_ON, EV_OFF: in val, a sequencer's note -- the looper does not record it) */
 #define EVQ 64u
@@ -1034,6 +1046,8 @@ static void change_apply(uint32_t l)
     }
 }
 
+#include "grid.c"                                /* (the fork: loops in bars, to a tempo or a clock) */
+static void gr_post(void) { ev_post(EV_GRID, 0, 0, 0); }
 /* ------------------------------------------------------ the loopers --- */
 static void loop_put(looper_t *p, uint32_t on, uint32_t note)
 {
@@ -1063,6 +1077,10 @@ static uint32_t loop_t0(const looper_t *p)
 static void loop_rewind(looper_t *p)               /* every loop again, where the time line puts it */
 {
     uint32_t k;
+    if (p->grid) {
+        gr_play((uint32_t)(p - loop));
+        return;
+    }
     p->tl = loop_t0(p);
     for (k = 0; k < p->ntrk; k++)
         trk_place(p, &p->trk[k]);
@@ -1082,9 +1100,11 @@ static void loop_cmd(uint32_t l, uint32_t type)
         if (p->rec == LR_REC) {                   /* the end: a loop as long as this */
             loop_trk_t *t = &p->trk[p->ntrk];
             uint32_t len = (p->lclk - p->start) >> 1, i;
+            if (p->grid)
+                len = gr_close(l);
             if (len < 2u)
                 len = 2u;
-            for (i = t->first; i < p->nev; i++)
+            for (i = t->first; i < p->nev && !p->grid; i++)
                 if (LE_T(p->ev[i]) > len - 2u)
                     p->ev[i] = LE(len - 2u, LE_NOTE(p->ev[i]), LE_ON(p->ev[i]));
             while (p->nheld)                      /* notes still down: they end with the loop's last block */
@@ -1103,6 +1123,8 @@ static void loop_cmd(uint32_t l, uint32_t type)
                 }
             }
             trk_start(p, t);                      /* (from its start: the time line has gone round it once) */
+            if (p->grid)
+                trk_place(p, t);
             if (!p->play)
                 loop_rewind(p);                   /* stopped: all of them again, with the new one */
             p->mute &= (uint16_t)~(1u << p->ntrk);   /* (a new one plays) */
@@ -1112,6 +1134,10 @@ static void loop_cmd(uint32_t l, uint32_t type)
         } else if (p->rec == LR_ARMED) {          /* disarmed */
             p->rec = LR_IDLE;
         } else if (p->ntrk < LOOP_TRK && p->nev < LOOP_N - 32u) {
+            if (!p->ntrk)
+                p->grid = (uint8_t)(gr.on != 0);  /* (free, or on the grid: as its first loop is) */
+            if (p->grid && !gr_busy() && mcfg.click == 1u && !gr_clicks())
+                gr_begin(p, 0);                   /* (the click starts here, on beat one) */
             p->rec = LR_ARMED;
         }
         break;
@@ -1163,11 +1189,15 @@ static void loop_hear(uint32_t l, uint32_t on, uint32_t note)
         p->start = p->lclk;
         p->trk[p->ntrk].first = (uint16_t)p->nev;
         p->trk[p->ntrk].off = loop_at(p);         /* (as far into the first loop as this first note) */
+        if (p->grid)
+            gr_first(l);
         p->trk[p->ntrk].xb = (int8_t)(lx_steps + lx_tr[l]);   /* (it plays back as played, whatever the others are
                                                               * moved by) */
         p->nheld = 0;
     }
-    if (p->rec == LR_REC)
+    if (p->rec == LR_REC && p->grid)
+        gr_put(l, on, note);
+    else if (p->rec == LR_REC)
         loop_put(p, on, note);
 }
 /* the notes loop t of layer l sounds now, let go */
@@ -1213,6 +1243,7 @@ static uint32_t take_off(const take_t *k) { return (uint32_t)k->off_hi << 16 | k
 static struct {
     uint8_t ntrk, play;
     uint16_t mute;
+    uint8_t grid;
     take_t t[LOOP_TRK];
     uint16_t ph[LOOP_TRK];       /* where each was, a fraction of its length (Q16): where those not playing yet go */
 } lts;                           /* EV_LOOP_TAKES */
@@ -1272,7 +1303,7 @@ static int take_same(const loop_trk_t *t, const take_t *k)
 static void loop_takes(uint32_t l)
 {
     looper_t *p = &loop[l];
-    uint32_t k, keep = LOOP_TRK, any_same = 0;
+    uint32_t k, keep = LOOP_TRK, any_same = 0, kept = 0;
     if (p->rec == LR_REC)
         p->nev = p->trk[p->ntrk].first;           /* (a recording under way: given up) */
     p->rec = LR_IDLE;
@@ -1287,6 +1318,7 @@ static void loop_takes(uint32_t l)
     for (k = 0; k < LOOP_TRK; k++) {
         loop_trk_t *t = &p->trk[k];
         int same = k < p->ntrk && k < lts.ntrk && take_same(t, &lts.t[k]);
+        kept |= (uint32_t)(same != 0) << k;
         if (same)
             continue;
         if (k < p->ntrk && p->play && !(p->mute >> k & 1u))
@@ -1309,6 +1341,24 @@ static void loop_takes(uint32_t l)
     }
     p->ntrk = lts.ntrk;
     p->mute = lts.mute;
+    if (p->ntrk && (p->grid || lts.grid)) {       /* (the fork: on the grid each is where the transport has it) */
+        int go = lts.play && !p->play;
+        if (p->play && (!lts.play || p->grid != lts.grid))
+            loop_notes_off(l);
+        p->grid = lts.grid;
+        if (p->grid) {
+            if (go)
+                gr_play(l);
+            else {
+                p->tl = gr_tl(p);
+                for (k = 0; k < p->ntrk; k++)
+                    if (!(kept >> k & 1u))
+                        trk_place(p, &p->trk[k]);
+            }
+            p->play = lts.play;
+            return;
+        }
+    }
     if (!p->ntrk || (!lts.play && p->play)) {
         loop_notes_off(l);
         p->play = 0;
@@ -1635,7 +1685,10 @@ static void loop_mode(uint32_t l, uint32_t what, uint32_t val)
         return;
     }
     if (what) {
+        if (p->grid && p->rec == LR_REC)          /* (the fork: a bar being recorded keeps its speed) */
+            return;
         p->rate = (uint8_t)(val <= LS_DOUBLE ? val : LS_NORMAL);
+        gr_place(l);
         return;
     }
     if (p->dmode == LD_RAND && val != LD_RAND)    /* (out of RANDOM: on from where it is, in range) */
@@ -1650,6 +1703,8 @@ static void loop_mode(uint32_t l, uint32_t what, uint32_t val)
             trk_turn(&p->trk[k], p->dmode == LD_REV ? -1 : 1);
     if (!p->rnd)
         p->rnd = 0x9E3779B9u ^ (blk_clock * 2654435761u) ^ l;
+    if (p->dmode != LD_RAND)
+        gr_place(l);
 }
 /* VARY's time: the loops' pace no longer steady -- a slow undulation (a sine, its rate and depth redrawn now and
  * then), and every ~6 s on average one of: a halt (stopped dead 0.15 .. 1 s, then on at once), a burst (2 .. 3
@@ -1727,15 +1782,25 @@ static int32_t vt_speed(uint32_t l, looper_t *p)   /* a block on: the pace, Q16 
 static void loops_run(void)
 {
     uint32_t l, k;
+    gr_block();
     for (l = 0; l < NLAYER; l++) {
         looper_t *p = &loop[l];
         uint32_t was = p->lclk, steps;
         p->lclk += p->rate == LS_HALF ? 1u : p->rate == LS_DOUBLE ? 4u : 2u;
         steps = (p->lclk >> 1) - (was >> 1);
         lv_tick(l);
-        if (!p->play)
+        if (p->grid) {                                     /* (the fork: as far as the transport has gone) */
+            steps = gr_tl(p) - p->tl;
+            if (steps > GR_Q) {                            /* (a bar begun elsewhere) */
+                gr_place(l);
+                steps = 0;
+            }
+        }
+        if (!p->play) {
+            p->tl += p->grid ? steps : 0u;
             continue;
-        if (p->vary && p->rec != LR_REC) {                 /* VARY's time: the steps through its pace */
+        }
+        if (p->vary && p->rec != LR_REC && !p->grid) {                 /* VARY's time: the steps through its pace */
             uint32_t base = p->rate == LS_HALF ? 32768u : p->rate == LS_DOUBLE ? 131072u : 65536u;
             vt[l].acc += (uint32_t)(((uint64_t)base * (uint32_t)vt_speed(l, p)) >> 16);
             steps = vt[l].acc >> 16;
@@ -1843,6 +1908,10 @@ static void events_take(void)        /* audio ISR, at a block start */
                     v->fade = FADE;
             }
             (void)y;
+            break;
+        case EV_GRID:                             /* (a sequencer starts, nothing else on the grid: a bar begins) */
+            if (!gr_loops() && !gr.beat)
+                gr_begin(0, 0);
             break;
         case EV_LOOP_SET:
             loop_set(e.layer, e.val);
@@ -2822,6 +2891,7 @@ static void mix_block(int32_t *out)
             }
         }
     }
+    gr_click(out, CTL, master_q12);
     blk_last = COST_NOW() - c0;
     an_cache_now = 0;
     blk_clock++;

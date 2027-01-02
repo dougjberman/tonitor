@@ -38,7 +38,7 @@ CFLAGS = ["-Os", "-ffunction-sections", "-fno-builtin", "-Wall", "-Wno-unused-fu
 LINE = re.compile(r"^\s*([0-9a-f]+):\s+((?:[0-9a-f]{2} )+)\s*\t(.*)$")
 
 PRODUCT = "FM-1_700"                # package identity; release builds are FM-1_7XY
-VERSION = "77-D1"                 # (dougjberman's fork: official build 77, the fork's 1st on it)
+VERSION = "77-D2"                 # (dougjberman's fork: official build 77, the fork's 2nd on it)
 
 
 def toolchain():

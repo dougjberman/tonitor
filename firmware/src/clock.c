@@ -38,6 +38,25 @@ static struct {                                  /* the main loop's */
     uint32_t org;                                /* the grid's start, in units */
 } ck;
 
+/* the GRID's transport (grid.c, which says how it goes): with GRID on the sequencers' clock is this one, an incoming
+ * clock only its guide */
+#define GR_Q 768u                                /* units a beat */
+#define GR_T (GR_Q / 24u)                        /* .. a tick */
+#define GR_BLK (320000u * FM1_TICKS_PER_US / 441u)   /* (the chip's ticks in a block: 725 us) */
+#define GR_CLICK 1024u                           /* samples of a click */
+static struct {
+    volatile uint32_t g, org, inc;               /* where it is, where a bar begins, units a block (Q16) */
+    uint32_t fr, nom;                            /* (g's fraction; inc without the lean after a clock) */
+    uint32_t xn, xg;                             /* a clock followed: its tick xn is at xg */
+    volatile uint32_t sg, beat_ms;               /* where the last Start was; when the last beat was */
+    uint32_t cl, cl_ph, cl_inc;                  /* the click */
+    volatile uint8_t on;                         /* GRID (the main loop's) */
+    volatile uint8_t ext, beat;                  /* a clock followed; a Start has said where beat one is */
+    volatile uint8_t started;                    /* Starts taken */
+    uint8_t fa, fc, bpm;                         /* (seen) */
+} gr = {.g = 0x2000000u, .org = 0x2000000u, .bpm = 0xFF};
+static uint32_t gr_u(uint32_t g) { return g / 8u * 3u + (g % 8u) * 3u / 8u; }   /* g in CLK_U's units */
+
 static void clk_rt(uint32_t st, uint32_t port)   /* (the ISR) */
 {
     uint32_t t, i;
@@ -83,6 +102,8 @@ static void clk_rt(uint32_t st, uint32_t port)   /* (the ISR) */
     }
 }
 
+static int gr_busy(void);                        /* (grid.c) */
+static void gr_post(void);
 static int clk_there(void)
 {
     uint32_t ms = clk.ms;                        /* (read before fm1_ms: a tick between the two is not a lost clock) */
@@ -92,6 +113,8 @@ static int clk_there(void)
 static uint32_t clk_pos(void)
 {
     uint32_t n, t, per, e;
+    if (gr.on)                                   /* (g is a half buffer's: the middle of it) */
+        return gr_u(gr.g + ((gr.inc * 4u) >> 16));
     do {                                         /* (a tick coming in between: read again) */
         n = clk.n;
         RING_PUBLISH();
@@ -105,6 +128,8 @@ static uint32_t clk_pos(void)
 static uint32_t clk_us(void)                     /* a tick's time (before two have come: 120 BPM's) */
 {
     uint32_t per = clk.per;
+    if (gr.on)
+        return 1521736000u / (gr.nom ? gr.nom : 1u);   /* (32 units at nom / 65536 a block of 725.624 us) */
     return per ? per / FM1_TICKS_PER_US : 20833u;
 }
 static uint32_t clk_ms(uint32_t u) { return u * clk_us() / (1000u * CLK_U); }   /* u units, ms (32 bits: u <= 8000) */
@@ -119,7 +144,10 @@ static uint32_t clk_next(uint32_t due, uint32_t step)
 static uint32_t clk_first(uint32_t step, uint32_t wait)
 {
     uint32_t p = clk_pos(), r;
-    if (!ck.use && !ck.beat)
+    if (gr.on && !gr_busy()) {                   /* (the grid: a bar begins here) */
+        gr_post();
+        ck.org = p;
+    } else if (!gr.on && !ck.use && !ck.beat)
         ck.org = (p + CLK_U / 2u) / CLK_U * CLK_U;
     if ((int32_t)(p - ck.org) < 0)
         return ck.org + wait;

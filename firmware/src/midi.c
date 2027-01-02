@@ -18,14 +18,17 @@ typedef struct {
     uint8_t scale;               /* (dougjberman's fork, midi_keys.c) RECEIVE's SCALE: 0 OFF, 1 SNAP, 2 DEGREE .. */
     uint8_t mac_cc;              /* .. the macros' CCs: 0 16 .. 19, 1 20 .. 23 .. */
     uint8_t clock, start;        /* .. an incoming clock followed, its Start and Stop too (clock.c) */
+    uint8_t grid, bpm, bar, snap, click;   /* .. GRID (grid.c): 0 / 1; 40 + bpm a minute; 2 + bar beats; SNAP OFF, 1/8,
+                                  * 1/8T, 1/16; CLICK OFF, REC, ON */
 } midi_cfg_t;
 #define MIDI_CFG_OLD 19u         /* (the size before USB AUDIO, build 62: such a record still loads) */
 #define MIDI_CFG_AUD 20u         /* (.. and before SETTINGS, build 73) */
 #define MIDI_CFG_RDR 21u         /* (.. and before SPEECH RATE, a test build of 73) */
 #define MIDI_CFG_RTE 22u         /* (.. and before KEY LIGHTS, build 76) */
 #define MIDI_CFG_LIT 23u         /* (.. and before the fork's own: official build 76) */
-#define MIDI_CFG0 {{1, 2, 3, 4, 5, 6}, 16, {1, 2, 3, 4, 5, 6}, 1, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0}
-_Static_assert(sizeof(midi_cfg_t) == MIDI_CFG_LIT + 4u, "the fork's settings after the official ones");
+#define MIDI_CFG_GRD 27u         /* (.. and the fork's before GRID) */
+#define MIDI_CFG0 {{1, 2, 3, 4, 5, 6}, 16, {1, 2, 3, 4, 5, 6}, 1, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 80, 2, 3, 1}
+_Static_assert(sizeof(midi_cfg_t) == MIDI_CFG_GRD + 5u, "the fork's settings after the official ones");
 static midi_cfg_t mcfg = MIDI_CFG0;
 
 static uint16_t midi_held[NLAYER][8];            /* (each track's notes sent on, a bit each: one off each) */

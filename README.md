@@ -1,8 +1,8 @@
-> **dougjberman's fork** of [nzimas/tonitor](https://github.com/nzimas/tonitor) (official build 76), for playing the
+> **dougjberman's fork** of [nzimas/tonitor](https://github.com/nzimas/tonitor) (official build 77), for playing the
 > FM-1 from a MIDI keyboard with a band: incoming notes put in the scale (SNAP, DEGREE), BRICKLAYER and ARPEGGIO on an
 > incoming MIDI clock, all notes off, the sustain pedal, the mod wheel and pitch bend as modulation sources. All of it
 > is in GLOBAL SETUP > MIDI and off until set; [CHANGELOG.md](CHANGELOG.md) says how each works. Its code is in
-> `firmware/src/midi_keys.c` and `firmware/src/clock.c`, its tests in `tests/host/fork.c`; the rest is Tonitor's.
+> `firmware/src/midi_keys.c`, `clock.c`, `grid.c` (loops in bars, to a tempo or a clock), `back.c` and `autosave.c`, its tests in `tests/host/fork.c`; the rest is Tonitor's.
 > GPL-3.0-only, as Tonitor is. The firmware: the Actions tab, the newest run, `tonitor-fork`.
 
 <p align="center">
@@ -293,7 +293,7 @@ settings and loops, except its own level and pan; its latched notes are released
 
 ### Loopers
 
-Each track has a looper of up to **ten loops**, and they run **free**: no tempo, no grid. Each overdub is as long
+Each track has a looper of up to **ten loops**, and they run **free**: no tempo, no grid (this fork: unless GRID is on, see the changelog). Each overdub is as long
 as you played it, so the loops drift against each other. A note held from the loop's first moment to its last
 (still down when REC ends it) is tied over its end: while it still sounds (a drone, a pad) it goes on, one unbroken
 note; once it has died away (a pluck, a bell) it is struck again at the start of each round. Other notes still

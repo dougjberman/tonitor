@@ -1349,6 +1349,21 @@ static void ui_input(void)
         say(m, 1200);
     }
     s = enc_take(EN_PRESET);
+    if (s && gr.on && ui.play_down) {            /* (the fork) PLAY held + PRESETS: GRID's TEMPO (PLAY's own press is
+                                                  * then not one) */
+        char m[12];
+        ui.ovd = 1;
+        if (gr.ext)
+            str_cpy(m, "ON CLOCK", sizeof m);
+        else {
+            mcfg.bpm = (uint8_t)clampi((int32_t)mcfg.bpm + s, 0, 200);
+            fmt_int(m, mcfg.bpm + 40);
+            str_cpy(m + str_len(m), " BPM", 5);
+        }
+        say(m, 1200);
+        ui.force = 1;
+        s = 0;
+    }
     if (s && rx_page_up()) {                     /* PRESETS on the PLAY ALONG page: REACT, SHADOW, ARPEGGIO */
         rx_mode_set((uint32_t)clampi((int32_t)rx.mode + (s > 0 ? 1 : -1), 0, RXM_N - 1));
         if (rx_focus >= rx_nk())
@@ -1438,7 +1453,7 @@ static void ui_input(void)
             uint32_t want = half ? LS_HALF : LS_DOUBLE;
             want = p->rate == want ? LS_NORMAL : want;
             ev_post(EV_LOOP_MODE, ui.sel, 1, want);
-            say(want == LS_HALF ? "HALF SPEED" : want == LS_DOUBLE ? "DOUBLE SPEED" : "NORMAL SPEED", 1200);
+            say(p->grid && p->rec == LR_REC ? "NOT NOW" : want == LS_HALF ? "HALF SPEED" : want == LS_DOUBLE ? "DOUBLE SPEED" : "NORMAL SPEED", 1200);
         }
     }
     if ((ch & keys) >> KEY_CHORD & 1u) {         /* the chord key: held, chord mode on or off; pressed, the next form */
@@ -1689,12 +1704,13 @@ static void ui_leds(void)
         if (ui.bl_page && bl.on[ui.sel])         /* (BRICKLAYER's page: REC lit while entry is on) */
             fm1_led_key(PANEL_BTN[B_REC], bl.rec[ui.sel]);
         else
-            fm1_led_key(PANEL_BTN[B_REC], p->rec == LR_REC || (p->rec == LR_ARMED && (fm1_ms / 250u) & 1u));
+            fm1_led_key(PANEL_BTN[B_REC], p->rec == LR_REC || (p->rec == LR_ARMED && (p->grid ? fm1_ms - gr.beat_ms < 120u : (fm1_ms / 250u) & 1u)));   /* (on the
+                                                                                     * grid: on the beat) */
         if (rx.on && !seq_page())              /* (PLAY ALONG on: PLAY flashes with each of the guide's notes) */
             fm1_led_key(PANEL_BTN[B_PLAY], rx.flash && fm1_ms + 1u - rx.flash < 70u);
         else
             fm1_led_key(PANEL_BTN[B_PLAY], seq_page() ? (bl.run[ui.sel] || bb.run[ui.sel]) && (fm1_ms / 250u) & 1u   /* (blinking */
-                                                      : p->play && p->ntrk);                               /* as its key) */
+                                                      : p->play && p->ntrk && !(p->grid && fm1_ms - gr.beat_ms < 70u));                               /* as its key) */
     }
     fm1_led_key(PANEL_BTN[B_HOME], (int32_t)(ui.home_until - fm1_ms) > 0);
     fm1_led_key(PANEL_BTN[B_SEQ], ui.rv_page || ui.mod_page || rx_page_up() || (rx.on && (fm1_ms / 600u) & 1u));   /* (PLAY

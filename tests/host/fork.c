@@ -944,6 +944,420 @@ static void fk_many(void)
     FK(!late && left == 12u, "twelve light ones: all kept");
     if (late || left != 12u) printf("  late %u left %u\n", late, left);
 }
+/* GRID: the whole machine as it runs -- a half buffer every 5.8 ms, its eight blocks at once; a clock's ticks as they
+ * come -- and when each loop's notes are struck */
+static double fg_ms, fg_tick, fg_bpm;                /* now; the next tick; the clock's tempo, 0 none */
+static uint32_t fg_n, fg_start;                      /* blocks gone; (a Start before the next tick) */
+static double fg_beat1;                              /* when that Start's first tick came */
+static struct { uint32_t b; uint8_t l, n; } fg_log[8192];
+static uint32_t fg_ln, fg_prev[NLAYER][LOOP_TRK][4];
+static int32_t fg_peak;
+static void fg_half(void)
+{
+    static int32_t out[CTL * 2u];
+    uint32_t i, l, k, w, j;
+    double to = (fg_n + 8u) * 32000.0 / 44100.0;
+    for (; fm1_ms < (uint32_t)to; ) {
+        fm1_ms++;
+        while (fg_bpm > 0 && fg_tick <= fm1_ms) {
+            if (fg_start) {
+                um_byte(0xFA);
+                fg_beat1 = fg_tick;
+                fg_start = 0;
+            }
+            um_byte(0xF8);
+            fg_tick += 60000.0 / 24 / fg_bpm;
+        }
+        if (fm1_ms % 3u == 0u)
+            ui_input();
+    }
+    fg_ms = to;
+    for (i = 0; i < 8u; i++, fg_n++) {
+        mix_block(out);
+        for (j = 0; j < CTL * 2u; j++)
+            fg_peak = maxi(fg_peak, absi(out[j]));
+        for (l = 0; l < NLAYER; l++)
+            for (k = 0; k < LOOP_TRK; k++)
+                for (w = 0; w < 4u; w++) {
+                    uint32_t up = loop[l].trk[k].snd[w] & ~fg_prev[l][k][w];
+                    fg_prev[l][k][w] = loop[l].trk[k].snd[w];
+                    for (j = 0; j < 32u; j++)
+                        if ((up >> j & 1u) && fg_ln < 8192u) {
+                            fg_log[fg_ln].b = fg_n;
+                            fg_log[fg_ln].l = (uint8_t)l;
+                            fg_log[fg_ln++].n = (uint8_t)(w * 32u + j);
+                        }
+                }
+    }
+}
+static void fg_to(double ms) { while (fg_ms < ms) fg_half(); }
+static void fg_run(double ms) { fg_to(fg_ms + ms); }
+static void fg_new(uint32_t bpm, uint32_t snap, uint32_t click)
+{
+    fk_fresh();
+    fm1_ms = (uint32_t)(fg_n * 32000.0 / 44100.0);
+    fg_ms = fg_n * 32000.0 / 44100.0;
+    memset(fg_prev, 0, sizeof fg_prev);
+    memset(&bl, 0, sizeof bl);
+    blk_clock = 0;
+    fg_ln = 0;
+    fg_bpm = 0;
+    mcfg.grid = 1;
+    mcfg.bpm = (uint8_t)(bpm - 40u);
+    mcfg.bar = 2;
+    mcfg.snap = (uint8_t)snap;
+    mcfg.click = (uint8_t)click;
+    mcfg.clock = mcfg.start = 0;
+    clk.port = 0;
+    clk.ms = fm1_ms - 9999u;
+    clk.wn = 0;
+    gr.ext = gr.beat = 0;
+    ck.use = 0;
+    gr.cl = 0;
+    fg_run(700);
+}
+static void fg_note(uint32_t n, double at, double len)
+{
+    fg_to(at);
+    fk_send1(0x91, n, 100);
+    fg_to(at + len);
+    fk_send1(0x81, n, 0);
+}
+/* how far the strikes of note n on track l, from the log's entry `from`, are from a grid of `step` blocks: at most, in ms,
+ * their own mean taken away; how many */
+static double fg_even(uint32_t l, uint32_t n, uint32_t from, double step, uint32_t *cnt)
+{
+    uint32_t i, c = 0;
+    double f = -1, m = 0, w = 0;
+    for (i = from; i < fg_ln; i++)
+        if (fg_log[i].l == l && fg_log[i].n == n) {
+            f = f < 0 ? fg_log[i].b : f;
+            m += remainder(fg_log[i].b - f, step);
+            c++;
+        }
+    m /= c ? c : 1;
+    for (i = from; i < fg_ln; i++)
+        if (fg_log[i].l == l && fg_log[i].n == n)
+            w = fmax(w, fabs(remainder(fg_log[i].b - f, step) - m));
+    *cnt = c;
+    return w * 32000.0 / 44100.0;
+}
+static uint32_t fg_last(uint32_t l, uint32_t n)
+{
+    uint32_t i;
+    for (i = fg_ln; i--;)
+        if (fg_log[i].l == l && fg_log[i].n == n)
+            return fg_log[i].b;
+    return 0;
+}
+static void fk_grid(const char *dir)
+{
+    double t, w, beat = 689.0625;                    /* (120 BPM, in blocks) */
+    uint32_t c, i, k, mark;
+    looper_t *p = &loop[0];
+    /* to the click, four notes a bar, a little off; REC a little late */
+    fg_new(120, 3, 1);
+    fg_peak = 0;
+    press_btn(B_REC);
+    t = fg_ms;
+    fg_run(30);
+    FK(gr_clicks() && fg_peak > Q15 / 20, "armed: the click, from now");
+    for (i = 0; i < 8u; i++)
+        fg_note(60u + i % 4u, t + 2000 + 500.0 * i + (i % 3u) * 14.0 - 10.0, 120);
+    fg_to(t + 6060);
+    press_btn(B_REC);
+    fg_run(40);
+    FK(p->ntrk == 1u && p->grid && p->trk[0].len == 8u * GR_Q && p->trk[0].n == 16u, "two bars, eight notes");
+    if (p->trk[0].len != 8u * GR_Q || p->trk[0].n != 16u) printf("  len %u n %u\n", p->trk[0].len, p->trk[0].n);
+    for (k = c = 0; k < p->trk[0].n; k++)
+        c += LE_ON(p->ev[k]) && LE_T(p->ev[k]) % GR_Q;
+    FK(!c, "SNAP: each on its beat");
+    FK(!gr_clicks(), "recorded: no click");
+    /* another track over it, syncopated, its REC early; then a minute */
+    press_btn(LAYER_BTN[1]);
+    press_btn(B_REC);
+    t += 10000;
+    fg_note(72, t + 250, 100);
+    fg_note(74, t + 1250, 100);
+    fg_to(t + 1800);
+    press_btn(B_REC);
+    fg_run(3000);
+    FK(loop[1].trk[0].len == 4u * GR_Q, "a bar on track 2, REC early");
+    mark = fg_ln;
+    fg_run(60000);
+    w = fg_even(0, 60, mark, 4.0 * beat, &c);
+    FK(w < 1.6 && c >= 29u && c <= 31u, "a minute: track 1 even");
+    w = fabs(remainder((double)fg_last(1, 72) - fg_last(0, 60) - beat / 2, beat)) * 0.7256;
+    FK(w < 1.6, "and track 2 with it, its off-beat half a beat on");
+    if (w >= 1.6) printf("  %f ms\n", w);
+    /* the tempo turned while they play */
+    mcfg.bpm = 90 - 40;
+    fg_run(3000);
+    mark = fg_ln;
+    fg_run(30000);
+    w = fg_even(0, 60, mark, 4.0 * beat * 120 / 90, &c);
+    FK(w < 1.6 && c >= 10u && c <= 12u, "90 BPM: slower, as even");
+    w = fabs(remainder((double)fg_last(1, 72) - fg_last(0, 60) - beat * 2 / 3, beat * 4 / 3)) * 0.7256;
+    FK(w < 1.6, "and still together");
+    /* half, double, a loop out and in, PLAY off and on: on the beat all the same */
+    ev_post(EV_LOOP_MODE, 0, 1, LS_DOUBLE);
+    fg_run(4321);
+    ev_post(EV_LOOP_MODE, 0, 1, LS_HALF);
+    fg_run(4321);
+    ev_post(EV_LOOP_MODE, 0, 1, LS_NORMAL);
+    ev_post(EV_LOOP_TRK, 1, 0, 0);
+    fg_run(777);
+    ev_post(EV_LOOP_TRK, 1, 0, 1);
+    press_btn(LAYER_BTN[0]);
+    press_btn(B_PLAY);
+    fg_run(1234);
+    FK(!p->play && loop[1].play, "track 1 stopped, 2 not");
+    press_btn(B_PLAY);
+    fg_run(9000);
+    w = fabs(remainder((double)fg_last(1, 72) - fg_last(0, 60) - beat * 2 / 3, beat * 4 / 3)) * 0.7256;
+    FK(w < 1.6, "speeds, a loop out and in, PLAY off and on: still together");
+    /* all stopped and started: from the top, at once */
+    ev_post(EV_LOOPS, 0, 0, 0);
+    fg_run(1111);
+    mark = fg_ln;
+    k = fg_n;
+    ev_post(EV_LOOPS, 0, 0, 1);
+    fg_run(50);
+    FK(fg_ln > mark && fg_log[mark].n == 60u && fg_log[mark].b - k < 10u, "all started: beat one at once");
+    /* a session: kept with its tempo */
+    FK(ses_save(3) == SES_OK, "(saved)");
+    ev_post(EV_LOOPS, 0, 0, 0);
+    fg_run(50);
+    mcfg.bpm = 7;
+    FK(ses_load((uint32_t)ses_find(3)) == SES_OK && mcfg.bpm == 50u && loop[0].grid && loop[1].grid && !loop[2].grid, "a session: its loops on the grid, its tempo");
+    fg_run(4000);
+    mark = fg_ln;
+    fg_run(20000);
+    w = fabs(remainder((double)fg_last(1, 72) - fg_last(0, 60) - beat * 2 / 3, beat * 4 / 3)) * 0.7256;
+    FK(w < 1.6 && fg_ln > mark, "and together");
+    /* nothing to play to: the first note is beat one; a last note just before the end is the first beat's */
+    fg_new(100, 3, 0);
+    press_btn(B_REC);
+    fg_run(1717);
+    t = fg_ms;
+    fg_note(60, t, 200);
+    fg_note(62, t + 600, 200);
+    fg_note(64, t + 2390, 300);
+    fg_to(t + 2720);
+    press_btn(B_REC);
+    fg_run(20);
+    FK(p->trk[0].off == 0u && p->trk[0].len == 4u * GR_Q && LE_T(p->ev[0]) == 0u && LE_T(p->ev[1]) == 0u && p->trk[0].n == 6u, "no click: the first note is beat one; the next bar's first, its first");
+    if (p->trk[0].n != 6u) printf("  len %u n %u\n", p->trk[0].len, p->trk[0].n);
+    /* a drone held through: tied */
+    fg_new(120, 3, 0);
+    press_btn(B_REC);
+    fg_run(1313);
+    t = fg_ms;
+    fk_send1(0x91, 50, 100);
+    fg_to(t + 2030);
+    press_btn(B_REC);
+    fk_send1(0x81, 50, 0);
+    mark = fg_ln;
+    fg_run(9000);
+    if (fg_ln - mark > 1u) printf("  %u strikes, first %u last at %u of %u, n %u\n", fg_ln - mark, LE_T(p->ev[0]), LE_T(p->ev[p->nev - 1u]), p->trk[0].len, p->trk[0].n);
+    FK(fg_ln - mark <= 1u && p->trk[0].len == 4u * GR_Q, "a drone over the bar: one note, never struck again");
+    /* SNAP off: as played */
+    fg_new(120, 0, 2);
+    press_btn(B_REC);
+    t = fg_ms + 2000 - remainder((gr.g - gr.org) / 768.0 * 500, 2000);
+    fg_note(60, t + 540, 100);
+    fg_to(t + 2000);
+    press_btn(B_REC);
+    fg_run(20);
+    k = LE_T(p->ev[0]);
+    FK(k > GR_Q + 40u && k < GR_Q + 90u, "SNAP off: 40 ms late stays late");
+    if (!(k > GR_Q + 40u && k < GR_Q + 90u)) printf("  at %u of %u\n", k, GR_Q);
+    /* a clock followed: a Start, its tempo wandering; the strikes against its ticks */
+    fg_new(120, 3, 0);
+    mcfg.clock = mcfg.start = 1;
+    fg_bpm = 97.3;
+    fg_tick = fg_ms + 5;
+    fg_run(2500);
+    fg_start = 1;
+    fg_run(100);
+    t = fg_beat1;
+    FK(gr.ext && gr.beat, "a clock, its Start");
+    press_btn(B_REC);
+    w = 60000 / 97.3;
+    for (i = 0; i < 4u; i++)
+        fg_note(60u + i, t + w * (8 + i) + 6, 100);
+    fg_to(t + w * 12 + 40);
+    press_btn(B_REC);
+    fg_run(20);
+    FK(p->trk[0].len == 4u * GR_Q && p->trk[0].n == 8u && !(LE_T(p->ev[0]) | LE_T(p->ev[0]) % GR_Q), "a bar to it");
+    if (p->trk[0].len != 4u * GR_Q || LE_T(p->ev[0])) printf("  len %u n %u first at %u\n", p->trk[0].len, p->trk[0].n, LE_T(p->ev[0]));
+    fg_to(t + w * 100);
+    mark = fg_ln;
+    fg_to(t + w * 200);
+    {
+        double worst = 0, off, mean = 0;
+        for (i = mark, c = 0; i < fg_ln; i++)
+            if (fg_log[i].l == 0u && fg_log[i].n == 60u) {
+                off = remainder(fg_log[i].b * 32000.0 / 44100.0 + 11.6 - t, 4 * w);   /* (when it is heard) */
+                worst = fmax(worst, fabs(off));
+                mean += off;
+                c++;
+            }
+        FK(worst < 5.0 && c >= 24u, "two minutes on: each bar heard with the clock's own");
+        printf("  a clock of 97.3 BPM: loops heard within %.1f ms of it (%.1f on average), over %u bars\n", worst, mean / c, c);
+    }
+    fg_bpm = 110;                                    /* the tempo changes, twenty bars on: in step again */
+    fg_run(20000);
+    k = fg_last(0, 60);
+    w = (fg_tick - (k * 32000.0 / 44100.0 + 5.8)) / (60000.0 / 24 / 110);   /* ticks since */
+    FK(fabs(remainder(w - 0, 1)) * 22.7 < 5.0, "the tempo changed: on its ticks again");
+    k = fg_ln;
+    um_byte(0xFC);
+    fg_run(3000);
+    FK(!p->play && fg_ln - k <= 1u, "a Stop: the loops stop");
+    k = fg_ln;
+    fg_start = 1;
+    fg_run(100);
+    FK(p->play && fg_ln > k && fg_log[k].n == 60u && fabs(fg_log[k].b * 32000.0 / 44100.0 - fg_beat1) < 14.0, "a Start: from beat one, with it");
+    fg_bpm = 0;                                      /* the clock lost: on, at its tempo */
+    fg_run(3000);
+    mark = fg_ln;
+    fg_run(20000);
+    w = fg_even(0, 60, mark, 4.0 * beat * 120 / 110, &c);
+    FK(w < 1.6 && c >= 8u && p->play && mcfg.bpm == 70u, "the clock lost: on at its tempo, 110");
+    if (!(w < 1.6 && c >= 8u && p->play && mcfg.bpm == 70u)) printf("  %f ms, %u, play %u, bpm %u\n", w, c, p->play, mcfg.bpm + 40u);
+    /* BRICKLAYER first, a loop to it */
+    fg_new(120, 3, 0);
+    fk_bricks(5, 4);
+    bl.len[5] = 4;
+    bl.rate[5] = 8;                                  /* (1/4) */
+    bl_set_run(5, 1);
+    fg_run(3000);
+    press_btn(B_REC);
+    {
+        uint32_t b0, was = 0, on, hits = 0;
+        double worst = 0;
+        t = fg_ms + 2000 - fmod((gr.g - gr.org) / 768.0 * 500, 2000);
+        fg_note(60, t + 8, 100);
+        fg_to(t + 2000);
+        press_btn(B_REC);
+        fg_run(4000);
+        b0 = fg_last(0, 60);
+        for (i = 0; i < 2000u; i++) {
+            fg_half();
+            for (k = on = 0; k < NVOICE; k++)
+                on += vox[k].gate && vox[k].layer == 5u && vox[k].age > was;
+            if (on) {
+                for (k = 0; k < NVOICE; k++)
+                    if (vox[k].layer == 5u && vox[k].age > was)
+                        was = vox[k].age;
+                w = remainder((double)(fg_n - 8u) - b0, beat) * 0.7256;
+                if (hits++)                          /* (the first: what sounded before) */
+                    worst = fmax(worst, fabs(w));
+            }
+        }
+        FK(p->trk[0].len == 4u * GR_Q && hits > 20u && worst < 7.0, "BRICKLAYER and a loop: on one beat");
+        printf("  BRICKLAYER within %.1f ms of the loops, %u steps\n", worst, hits);
+    }
+    /* at random, the clock coming and going: every loop whole bars, in order, no end missing; nothing stuck */
+    for (c = 0, k = 0; k < 60u; k++) {
+        uint32_t held[3], nh = 0, l, j, q, bar = 2u + k % 5u;
+        fg_new(60 + k * 7u, k % 4u, k % 3u);
+        fk_rng = k * 977u + 3u;
+        mcfg.bar = (uint8_t)(bar - 2u);
+        mcfg.clock = mcfg.start = 1;
+        for (i = 0; i < 160u; i++) {
+            q = fk_rnd(20);
+            if (q < 6u && nh < 3u) {
+                held[nh] = 48u + fk_rnd(20);
+                for (j = 0; j < nh && held[j] != held[nh]; j++)
+                    ;
+                if (j == nh)
+                    fk_send1(0x91, held[nh++], 100);
+            } else if (q < 11u && nh) {
+                j = fk_rnd(nh);
+                fk_send1(0x81, held[j], 0);
+                held[j] = held[--nh];
+            } else if (q < 14u)
+                press_btn(B_REC);
+            else if (q == 14u)
+                press_btn(LAYER_BTN[fk_rnd(3)]);
+            else if (q == 15u)
+                ev_post(EV_LOOP_MODE, ui.sel, 1, fk_rnd(3));
+            else if (q == 16u)
+                ev_post(EV_LOOP_MODE, ui.sel, 0, fk_rnd(4));
+            else if (q == 17u) {
+                fg_bpm = fk_rnd(2) ? 80 + fk_rnd(80) : 0;
+                fg_tick = fg_ms + 1;
+                fg_start = fk_rnd(2);
+            } else if (q == 18u)
+                press_btn(B_PLAY);
+            else if (fk_rnd(2))
+                fk_turn(fk_rnd(2) ? 1 : -1);
+            else
+                um_byte(0xFC);
+            fg_run(10 + fk_rnd(300));
+        }
+        while (nh)
+            fk_send1(0x81, held[--nh], 0);
+        fg_run(300);
+        ev_post(EV_LOOPS, 0, 0, 0);
+        fg_run(300);
+        c += fk_stuck_n(3) != 0u;
+        for (l = 0; l < NLAYER; l++)
+            for (j = 0; j < loop[l].ntrk; j++) {
+                const loop_trk_t *tr = &loop[l].trk[j];
+                const uint32_t *ev = loop[l].ev + tr->first;
+                uint32_t on = 0, x;
+                c += tr->len % (bar * GR_Q) != 0u || !tr->len || tr->off % (bar * GR_Q);
+                for (x = 0; x < tr->n; x++) {
+                    on += LE_ON(ev[x]) ? 1u : 0xFFFFFFFFu;
+                    c += LE_T(ev[x]) >= tr->len || (x && LE_T(ev[x]) < LE_T(ev[x - 1u])) || (loop[l].dmode != LD_REV && on > 99u);
+                }
+                c += on != 0u;
+            }
+    }
+    FK(!c, "at random: whole bars, every note ended, nothing stuck");
+    if (c) printf("  %u\n", c);
+    fg_new(120, 3, 0);
+    press_btn(B_REC);
+    fg_note(60, fg_ms + 200, 100);
+    fg_run(1700);
+    press_btn(B_REC);
+    fg_run(50);
+    /* GRID off: a new loop is free; one on the grid stays so */
+    mcfg.grid = 0;
+    fg_run(50);
+    press_btn(LAYER_BTN[3]);
+    press_btn(B_REC);
+    fg_run(50);
+    t = fg_ms;
+    fg_note(65, t, 100);
+    fg_to(t + 1234);
+    press_btn(B_REC);
+    fg_run(50);
+    FK(!loop[3].grid && loop[3].trk[0].len > 1680u && loop[3].trk[0].len < 1720u && p->grid && p->play, "GRID off: a free loop, as long as played");
+    /* its page */
+    fk_setting("GRID", "TEMPO", 5);
+    fk_leave(dir, "fork-grid.png");
+    mcfg.grid = 1;
+    ui.sel = 0;
+    fg_run(50);
+    i = mcfg.bpm;
+    k = ui.engine[0];
+    fm1_in.buttons |= 1u << PANEL_BTN[B_PLAY];
+    host_press |= 1u << PANEL_BTN[B_PLAY];
+    ui_input();
+    fk_turn(3);
+    FK(mcfg.bpm == i + 3u && ui.engine[0] == k, "PLAY held + PRESETS: the tempo, not the instrument");
+    k = p->play;
+    fm1_in.buttons &= ~(1u << PANEL_BTN[B_PLAY]);
+    ui_input();
+    fg_run(30);
+    FK(p->play == k, "and PLAY let go: the loops as they were");
+    mcfg.grid = 0;
+    fg_run(50);
+}
 static void fk_auto_run(uint32_t ms, int quiet)      /* the main loop's pass, every 16 ms */
 {
     for (; ms >= 16u; ms -= 16u) {
@@ -1060,6 +1474,7 @@ static int cmd_fork(const char *dir)
     fk_back();
     fk_stuck();
     fk_many();
+    fk_grid(dir);
     printf("fork: %u checks, %u failed\n", fk_checks, fk_fail);
     return fk_fail != 0u;
 }
